@@ -37,7 +37,7 @@ Both are ignored by git and have a committed example.
 
 | File | Keys |
 |---|---|
-| `config.yaml` | `library.sfx_dir`, `library.music_dir`, `library.png_dir`, `library.green_screen_dir`, `workspace_dir`, `dead_air.mic_silence_db`, `dead_air.min_silence_seconds`, `dead_air.game_event_db`, `dead_air.padding_ms`, `transcription.model`, `transcription.language` |
+| `config.yaml` | `library.sfx_dir`, `library.music_dir`, `library.png_dir`, `library.green_screen_dir`, `workspace_dir`, `dead_air.mic_silence_db`, `dead_air.min_silence_seconds`, `dead_air.game_event_db`, `dead_air.padding_ms`, `transcription.model`, `transcription.language`, `references` |
 | `projects/<video_id>.yaml` | `video_id`, `resolve_project_name`, `raw_footage_dir`, `voiceover_dir`, `final_video_dir`, `recording_order` |
 
 - Configured folders are read in place and never modified.
@@ -90,6 +90,39 @@ Rules:
 - A changed, moved or replaced recording is refused.
 
 Reading the rendered video when the timeline is gone (Demucs and Whisper) is not built yet.
+
+## Reference profile
+
+`roughcut profile` measures finished videos the same way, whether they are from other creators or the user.
+
+1. PySceneDetect proposes sudden changes on small frames, so a moving game camera does not hide them.
+2. Each change is compared with the frames around it. The same picture at another size is a zoom, and a
+   picture that returns within a quarter of a second is a flash. If the webcam moves on as usual, it is a
+   scene change inside the game. Without a webcam, a change that leaves most of the picture as it was is an
+   image that pops up. The rest are cuts.
+3. Demucs separates voices from the other sound. Pauses and speaking speed come from the voices, sound events
+   from the rest.
+
+- The webcam is found as the largest area that stays in place for the whole video and still moves a little.
+- A sudden size change of 6% or more is a zoom. The user counts 110% as one, and measured sizes vary a little.
+- A jump cut that changes the picture very little is missed, for example when only the webcam moves a bit.
+- Popups are only recognized when they cover less than about half of a picture that is not dark. Others count as
+  cuts when they appear and when they go.
+- The webcam has to be in the same place for most of a video that is about a minute or longer, and wider than
+  about 15% of the picture.
+- In a video with a webcam, jump cuts in parts that only show the person can be taken for game scene changes.
+- Videos that only show a person are supported, but their cuts per minute are a rough value. Jump cuts of a calm
+  or distant person are often missed, and large captions can add a few cuts.
+- A small change only counts when it stands out from the frames around it, so most steps of an animated title or
+  end card are no cuts. Large steps, steps that are about 9 frames or more apart, and the last step can still count.
+- In a video with a webcam, an animated title over the game can add a few cuts.
+- Repeated frames are skipped, so a 24 fps source in a 30 fps video gives the same cuts.
+- A video that ends more than half a second before the length in its file is measured with a warning.
+- Two cuts less than three frames apart (at 24 to 30 frames per second) count once. So does a passage through black.
+- Metrics that cannot be measured are missing, never zero.
+- Within a creator, videos count by weight and not by length. The target weighs creators in the same way.
+- Videos shorter than 10 seconds, damaged ones and copies of the same file are named and skipped.
+- The style distance is the mean relative difference of all metrics that both sides have, from 0 to 1.
 
 ## Audio layout
 

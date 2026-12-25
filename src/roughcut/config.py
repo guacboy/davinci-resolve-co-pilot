@@ -6,7 +6,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Annotated, TypeVar
 
 import yaml
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, ValidationInfo
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, ValidationInfo, field_validator
 
 from roughcut.errors import ConfigError
 
@@ -84,11 +84,34 @@ class Transcription(Settings):
     language: str = "en"
 
 
+class ReferenceVideo(Settings):
+    weight: float = Field(1.0, gt=0)
+    hook_seconds: float | None = Field(None, ge=0)
+
+
+class Reference(Settings):
+    """A creator to learn from. Every video in the folder is measured."""
+
+    creator: Annotated[str, AfterValidator(_folder_name)]
+    folder: Folder
+    weight: float = Field(1.0, gt=0)
+    videos: dict[str, ReferenceVideo] = {}  # by file name, only for videos that need other values
+
+
 class Config(Settings):
     library: Library
     workspace_dir: Folder
     dead_air: DeadAir = DeadAir()
     transcription: Transcription = Transcription()
+    references: list[Reference] = []
+
+    @field_validator("references")
+    @classmethod
+    def _creators_are_unique(cls, references: list[Reference]) -> list[Reference]:
+        names = [reference.creator.lower() for reference in references]
+        if len(set(names)) != len(names):
+            raise ValueError("lists a creator more than once")
+        return references
 
 
 class Project(Settings):
@@ -122,6 +145,7 @@ def check_folders(config: Config, project: Project) -> None:
 
 def _config_folders(config: Config) -> dict[str, Path]:
     folders = {f"library.{name}": folder for name, folder in config.library}
+    folders |= {f"references.{reference.creator}": reference.folder for reference in config.references}
     return folders | {"workspace_dir": config.workspace_dir}
 
 

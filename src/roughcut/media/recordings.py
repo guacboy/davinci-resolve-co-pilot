@@ -14,7 +14,11 @@ def list_recordings(folder: Path) -> list[Path]:
     """Every .mkv and .mp4 directly inside the folder. Subfolders are not searched."""
     if not folder.is_dir():
         raise RecordingError(f"recordings folder not found: {folder}")
-    return [path for path in folder.iterdir() if path.is_file() and path.suffix.lower() in EXTENSIONS]
+    return list_videos(folder, EXTENSIONS)
+
+
+def list_videos(folder: Path, extensions: set[str]) -> list[Path]:
+    return [path for path in folder.iterdir() if path.is_file() and path.suffix.lower() in extensions]
 
 
 def find_recordings(folder: Path, order: list[str]) -> list[Path]:

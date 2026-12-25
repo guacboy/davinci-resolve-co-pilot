@@ -20,3 +20,13 @@ dead_air:
 transcription:
   model: "large-v3-turbo"
   language: "en"
+
+# Finished videos of creators you want to learn from. Every video in a folder is measured.
+references: []
+# Example:
+# references:
+#   - creator: "Some Creator"
+#     folder: "D:/YouTube/References/Some Creator"
+#     weight: 2                # counts twice as much as a creator with 1
+#     videos:                  # optional, for videos that need their own values
+#       "best video.mp4": {weight: 3, hook_seconds: 17}
