@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Blocks a push that contains media or broken code. Enable with: git config core.hooksPath scripts/hooks
+# Media and syntax are checked in the commits being pushed. pytest runs on the working copy.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+remote="${1:-origin}"
+python=".venv/Scripts/python.exe"
+media_pattern='\.(mkv|mp4|mov|flv|avi|webm|wav|mp3|flac|ogg|m4a|aac|drp|dra|drt|edl|otio|fcpxml)$'
+
+if [ ! -x "$python" ]; then
+  echo "pre-push: .venv is missing, see README.md" >&2
+  exit 1
+fi
+
+snapshot=$(mktemp -d)
+trap 'rm -rf "$snapshot"' EXIT
+
+# Git sends one line per pushed ref: local ref, local hash, remote ref, remote hash.
+pushed=()
+while read -r _ local_hash _ remote_hash; do
+  [[ "$local_hash" =~ ^0+$ ]] && continue  # deleting a remote branch uploads nothing
+  pushed+=("$local_hash")
+
+  new_commits=("$local_hash" --not "--remotes=$remote")
+  if git cat-file -e "$remote_hash" 2>/dev/null; then
+    new_commits+=("$remote_hash")
+  fi
+  # Every new commit is searched, because a file deleted later is still uploaded with the history.
+  media=$(git log -m --no-renames --diff-filter=d --name-only --format= -z "${new_commits[@]}" \
+    | grep -aziE "$media_pattern" | sort -zu | tr '\0' '\n' || true)
+  if [ -n "$media" ]; then
+    printf 'pre-push: media files are tracked by git, possibly in an earlier commit:\n%s\n' "$media" >&2
+    exit 1
+  fi
+done
+
+[ "${#pushed[@]}" -eq 0 ] && exit 0
+
+for hash in "${pushed[@]}"; do
+  mkdir "$snapshot/$hash" 2>/dev/null || continue  # two refs can point at one commit
+  git archive "$hash" | tar -x -C "$snapshot/$hash"
+done
+PYTHONUTF8=1 "$python" -m compileall -q "$snapshot"
+
+if [ -n "$(git ls-files -- ':(glob)tests/**/test_*.py')" ]; then
+  "$python" -m pytest -q
+fi

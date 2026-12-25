@@ -1,0 +1,33 @@
+# Environment
+.venv/
+__pycache__/
+*.pyc
+
+# Local settings (copy the *.example.yaml files)
+/config.yaml
+/projects/*.yaml
+!/projects/example.yaml
+
+# Private data and generated files
+/workspace/
+/spikes/*/out/
+
+# Media and Resolve exports never belong in the repo
+*.mkv
+*.mp4
+*.mov
+*.flv
+*.avi
+*.webm
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.m4a
+*.aac
+*.drp
+*.dra
+*.drt
+*.edl
+*.otio
+*.fcpxml
