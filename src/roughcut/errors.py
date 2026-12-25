@@ -21,5 +21,9 @@ class ResolveUnavailable(RoughcutError):
     """Resolve is not running or refuses scripting."""
 
 
+class DiffError(RoughcutError):
+    """The finished timeline cannot be turned into labels."""
+
+
 class BuildError(RoughcutError):
     """Resolve did not build the timeline as planned."""

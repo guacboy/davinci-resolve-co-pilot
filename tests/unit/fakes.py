@@ -1,5 +1,6 @@
 """Stand-ins for Resolve and the speech model. Resolve behaves as measured in docs/m0_findings.md."""
 
+import json
 import os
 from pathlib import Path
 
@@ -17,9 +18,47 @@ class FakeTranscriber:
 
 
 class FakeItem:
-    def __init__(self, start: int, end: int, source_start: int, source_end: int):
+    """A timeline item. The source range is what Resolve reports, which is last frame first for reversed clips."""
+
+    def __init__(
+        self, start: int, end: int, source_start: int = 0, source_end: int = 0, *, clip=None, speed: float = 100.0,
+        compound=None, audio_track: int | None = None, kind: str = "video", enabled: bool = True,
+    ):
         self.start, self.end = start, end
         self.source_start, self.source_end = source_start, source_end
+        self.clip, self.compound = clip, compound
+        self.speed, self.audio_track = speed, audio_track
+        self.kind, self.enabled = kind, enabled
+
+    def GetName(self):
+        return os.path.basename(self.clip.GetClipProperty("File Path")) if self.clip else self.kind
+
+    def GetType(self):
+        return self.kind
+
+    def GetClipEnabled(self):
+        return self.enabled
+
+    def GetMediaPoolItem(self):
+        return self.clip
+
+    def GetCompoundClip(self):
+        return self.compound
+
+    def GetSpeed(self):
+        return {"Percentage": self.speed}
+
+    def GetProperties(self):
+        return {"ZoomX": 1.0}
+
+    def GetFusionCompCount(self):
+        return 0
+
+    def GetSourceAudioChannelMapping(self):
+        if not self.audio_track:
+            return ""
+        channels = [2 * self.audio_track - 1, 2 * self.audio_track]
+        return json.dumps({"embedded_audio_channels": 6, "track_mapping": {"1": {"channel_idx": channels, "type": "Stereo"}}})
 
     def GetStart(self):
         return self.start
@@ -63,13 +102,20 @@ class FakeTimeline:
         self.refused_rates = refused_rates
         self.tracks = {"video": {1: []}, "audio": {1: []}}
         self.track_names: dict[int, str] = {}
-        self.disabled: set[int] = set()
+        self.disabled: set[tuple[str, int]] = set()
 
     def GetName(self):
         return self.name
 
     def GetStartFrame(self):
         return 3600 * round(float(self.settings["timelineFrameRate"]))
+
+    def GetEndFrame(self):
+        ends = [item.GetEnd() for tracks in self.tracks.values() for items in tracks.values() for item in items]
+        return max(ends, default=self.GetStartFrame())
+
+    def GetIsTrackEnabled(self, kind, number):
+        return (kind, number) not in self.disabled
 
     def GetSettings(self):
         return dict(self.settings)
@@ -95,8 +141,8 @@ class FakeTimeline:
         self.track_names[number] = name
         return True
 
-    def SetTrackEnable(self, _kind, number, enabled):
-        (self.disabled.discard if enabled else self.disabled.add)(number)
+    def SetTrackEnable(self, kind, number, enabled):
+        (self.disabled.discard if enabled else self.disabled.add)((kind, number))
         return True
 
 
@@ -176,8 +222,8 @@ class FakeResolve:
             first, last = span["startFrame"], span["endFrame"]
             source_rate = float(span["mediaPoolItem"].GetClipProperty("FPS"))
             length = round((last - first) * float(timeline.settings["timelineFrameRate"]) / source_rate)
-            for track in (timeline.tracks["video"][1], *timeline.tracks["audio"].values()):
-                track.append(FakeItem(position, position + length, first, last))
+            for number, track in ((None, timeline.tracks["video"][1]), *timeline.tracks["audio"].items()):
+                track.append(FakeItem(position, position + length, first, last, clip=span["mediaPoolItem"], audio_track=number))
             position += length
         self.after_append(timeline)
         return list(timeline.tracks["video"][1])

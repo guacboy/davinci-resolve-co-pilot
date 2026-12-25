@@ -2,8 +2,8 @@
 
 A local-first tool that turns raw OBS recordings into a rough cut in DaVinci Resolve Studio.
 
-**Status:** Milestone 1 (dead air cutter) is built and checked on generated clips. It has not been tried on
-real footage yet, so expect to tune the silence settings.
+**Status:** The dead air cutter (milestone 1) and the reader for finished edits (milestone 2) are built and
+checked on generated clips. Neither has been tried on real footage yet, so expect to tune the silence settings.
 
 - [Design](docs/design.md)
 - [Resolve API findings](docs/m0_findings.md)
@@ -58,6 +58,10 @@ The steps also run one at a time:
 | `roughcut ingest` | `chunk_index.json`: speech, silences and loud moments |
 | `roughcut plan` | `plans/edit_plan_v001.json`, with a new number each time |
 | `roughcut build` | A Resolve timeline from the newest plan, or from `--plan <file>` |
+| `roughcut diff` | `final_cut.json`: what you kept and added. `diff_report.json`: how that differs from the plan |
+
+Run `roughcut diff projects/my-video.yaml` once the edit is finished, with its project open in Resolve. The
+project may hold only the finished timeline, so delete the others first. Nothing in Resolve is changed.
 
 If too much or too little is cut, change `dead_air` in `config.yaml` and run `cut` again. Speech is
 only transcribed once per recording, so repeat runs are faster.
@@ -87,7 +91,7 @@ python -m pytest tests/unit/test_pre_push.py
 `tests/unit/` needs git, ffmpeg and ffprobe on PATH. It does not need Resolve, a GPU, the network, the speech
 model or real footage. Test clips and repositories are created in a temporary folder.
 
-`tests/resolve/` builds timelines in the running Resolve and is skipped by default. Open Resolve without a
+`tests/resolve/` builds and edits timelines in the running Resolve and is skipped by default. Open Resolve without a
 project, then:
 
 ```bash

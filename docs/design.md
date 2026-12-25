@@ -60,6 +60,37 @@ mic and game tracks.
 
 Scene detection, chapters and sound tags are not part of milestone 1. They come with 3, 4a and 4b.
 
+## Labels from the finished edit
+
+`roughcut diff` reads the only timeline of the project and writes two files:
+
+- `final_cut.json` holds the labels: footage kept of each recording, its order, repeats, mic audio without
+  its own picture, and every clip with its kind, zoom and speed.
+- `diff_report.json` compares the edit with the plan it was built from. It has a fixed maximum size and is
+  used for metrics and the director, never for labels.
+
+Rules:
+
+- Footage counts as kept when it is on an enabled video track in an enabled clip, also inside compound clips.
+- Any removed gap is a cut. Splitting a clip without removing anything is not.
+  Exception: when source and timeline rates differ, or the speed was changed, a removed gap of one frame
+  usually looks like a split. In a planned cut of 59.94 fps footage in a 60 fps timeline it is always missed.
+  Gaps of two or more source frames are found. Inside a compound clip with changed speed, short gaps can be
+  missed: up to four frames in one compound clip, and five or more when such clips are inside each other.
+- Known limit: splitting a reversed compound clip that holds a reversed clip counts as a cut when the speeds
+  are not exactly -100%.
+- A source frame that is split between two cuts is no repeat. This happens when source and timeline rates differ.
+- Footage that is only visible during a cross dissolve does not count as kept.
+- The report ignores one frame at the end of a planned cut when its rate does not fit the timeline, such as
+  59.94 in 60, because the builder has to round there. `final_cut.json` still holds the real frame.
+- The edit is compared with the plan in the timeline name. If that plan is gone, the command stops. If the
+  timeline was renamed, it warns and uses the newest plan.
+- Clips are classified by folder, with the most specific folder first. Anything else is reported as unknown.
+- Zoom keyframes from the Edit page and the content of Fusion clips cannot be read. The labels say so.
+- A changed, moved or replaced recording is refused.
+
+Reading the rendered video when the timeline is gone (Demucs and Whisper) is not built yet.
+
 ## Audio layout
 
 | Timeline track | Content |

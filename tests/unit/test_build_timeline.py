@@ -39,7 +39,7 @@ def test_timeline_follows_the_plan(resolve, build, tmp_path):
     placed = [(item.start, item.end, item.source_start, item.source_end) for item in timeline.tracks["video"][1]]
     assert placed == [(216000, 216069, 0, 69), (216069, 216138, 171, 240), (216138, 216198, 30, 90)]
     assert [timeline.track_names[number] for number in sorted(timeline.track_names)] == TRACK_NAMES
-    assert timeline.disabled == {1}
+    assert timeline.disabled == {("audio", 1)}
     assert timeline.GetTrackCount("audio") == 5
     assert resolve.log[:2] == ["backup", "create"]
     assert len(list((tmp_path / "backups").glob("*.drp"))) == 1
