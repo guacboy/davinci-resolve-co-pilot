@@ -8,39 +8,21 @@ from roughcut.config import Config, Project, check_folders, load_config, load_pr
 from roughcut.diff.classify import folder_kinds
 from roughcut.diff.final_cut import make_final_cut
 from roughcut.diff.report import compare
-from roughcut.errors import PlanError, ProfileError, ResolveUnavailable, RoughcutError
+from roughcut.errors import PlanError, ProfileError, RoughcutError
+from roughcut.ingest.chapters import chapter_text, make_chapters
 from roughcut.ingest.index import index_recording
+from roughcut.ingest.summaries import add_summaries
 from roughcut.ingest.transcribe import Transcriber
 from roughcut.media.probe import layout_warnings, probe_recording
 from roughcut.media.recordings import find_recordings, list_recordings, list_videos
-from roughcut.plan.spans import plan_spans
 from roughcut.plan.store import latest_version, plan_in_name, save_new_version
-from roughcut.plan.validate import validate_plan
 from roughcut.planners.silence_baseline import make_plan
 from roughcut.profiler.combine import style_distance
+from roughcut.profiler.policy import target_path, update_policy
 from roughcut.resolve.bridge import connect
-from roughcut.resolve.build_timeline import build_timeline
-from roughcut.resolve.otio import write_otio
 from roughcut.resolve.read_timeline import read_timeline
-from roughcut.schemas.chunk_index import ChunkIndex
-from roughcut.schemas.edit_plan import EditPlan
-from roughcut.schemas.recording import Recording
-
-
-class Video:
-    """One video and the files the commands exchange for it."""
-
-    def __init__(self, config: Config, project: Project):
-        self.config = config
-        self.project = project
-        self.workspace = config.workspace_dir / project.video_id
-        self.index_path = self.workspace / "chunk_index.json"
-        self.plans = self.workspace / "plans"
-
-    def load_index(self) -> ChunkIndex:
-        if not self.index_path.exists():
-            raise PlanError(f"{self.index_path} does not exist, run the ingest command first")
-        return ChunkIndex.load(self.index_path)
+from roughcut.schemas.chunk_index import Chapter, ChunkIndex, RecordingIndex
+from roughcut.video import Video, build_rough_cut, clock
 
 
 def ingest(video: Video) -> None:
@@ -50,7 +32,7 @@ def ingest(video: Video) -> None:
         print(f"skipped, not in recording_order: {skipped.name}")
     recordings = [probe_recording(path, f"rec{number:02d}") for number, path in enumerate(paths, start=1)]
     for recording in recordings:
-        print(f"{recording.id} {recording.path.name}: {_clock(recording.duration)}, {recording.rate_name} fps")
+        print(f"{recording.id} {recording.path.name}: {clock(recording.duration)}, {recording.rate_name} fps")
     for warning in layout_warnings(recordings):
         print(f"warning: {warning}")
 
@@ -60,37 +42,34 @@ def ingest(video: Video) -> None:
     for recording in recordings:
         print(f"listening to {recording.id}", flush=True)
         indexed.append(index_recording(recording, settings.dead_air, transcriber, video.workspace))
-    ChunkIndex(video_id=project.video_id, recordings=indexed).save(video.index_path)
+    del transcriber  # frees the graphics memory for the summaries
+    ChunkIndex(video_id=project.video_id, recordings=indexed, chapters=_chapters(video, indexed)).save(video.index_path)
     print(f"index: {video.index_path}")
+
+
+def _chapters(video: Video, indexed: list[RecordingIndex]) -> list[Chapter]:
+    blocks = video.blocks(indexed)
+    chapters = make_chapters(indexed, blocks)
+    texts = [chapter_text(chapter, blocks[chapter.recording]) for chapter in chapters]
+    try:
+        known = video.load_index().chapters
+    except PlanError:
+        known = []  # the first run, or an index from an older version
+    return add_summaries(chapters, texts, known, video.config.summarizer)
 
 
 def plan(video: Video) -> None:
     index = video.load_index()
-    edit_plan = make_plan(index, video.config.dead_air.padding_ms / 1000)
+    edit_plan = make_plan(index, video.padding)
     path = save_new_version(edit_plan, video.plans)
     kept = sum(keep.end - keep.start for keep in edit_plan.keep)
     total = sum(item.recording.duration for item in index.recordings)
     print(f"plan: {path}")
-    print(f"keeps {_clock(kept)} of {_clock(total)} in {len(edit_plan.keep)} cuts")
+    print(f"keeps {clock(kept)} of {clock(total)} in {len(edit_plan.keep)} cuts")
 
 
 def build(video: Video, plan_path: Path | None = None) -> None:
-    path = plan_path or latest_version(video.plans)
-    recordings = [item.recording for item in video.load_index().recordings]
-    edit_plan = _load_plan(video, path, recordings)
-
-    spans = plan_spans(edit_plan, recordings)
-    name = f"{edit_plan.video_id} {path.stem}"
-    try:
-        resolve = connect()
-    except ResolveUnavailable as error:
-        fallback = video.workspace / f"{path.stem}.otio"
-        write_otio(fallback, name, spans)
-        print(f"{error}\nwrote {fallback} instead")
-        print(f"import it with File > Import > Timeline, into a project set to {spans[0].recording.rate_name} fps")
-        return
-    built = build_timeline(resolve, video.project.resolve_project_name, name, spans, video.workspace / "backups")
-    print(f"built the timeline {built} with {len(spans)} cuts")
+    print(build_rough_cut(video, plan_path, connect))
 
 
 def diff(video: Video, plan_path: Path | None = None) -> None:
@@ -101,7 +80,7 @@ def diff(video: Video, plan_path: Path | None = None) -> None:
     if not path:
         path = latest_version(video.plans)
         print(f"warning: the name {timeline.name} holds no plan, so the edit is compared with the newest one, {path.name}")
-    edit_plan = _load_plan(video, path, recordings)
+    edit_plan = video.load_plan(path, recordings)
     final = make_final_cut(timeline, video.project.video_id, recordings, folder_kinds(video.config, video.project))
     report = compare(edit_plan, path.name, final, index)
     final_path, report_path = video.workspace / "final_cut.json", video.workspace / "diff_report.json"
@@ -115,7 +94,7 @@ def diff(video: Video, plan_path: Path | None = None) -> None:
     for item in recordings:
         if not any(kept.recording == item.id for kept in final.kept):
             print(f"warning: nothing of {item.path.name} is in the finished timeline")
-    print(f"timeline: {final.timeline}, {_clock(report.kept_seconds)} of footage in {len(final.shown)} cuts")
+    print(f"timeline: {final.timeline}, {clock(report.kept_seconds)} of footage in {len(final.shown)} cuts")
     print(f"compared with {path.name}: {report.precision:.0%} of the plan stayed, {report.recall:.0%} of the edit was planned")
     print(f"labels: {final_path}")
     print(f"report: {report_path}")
@@ -146,9 +125,10 @@ def profile(config: Config, project: Project | None) -> None:
     if not found:
         raise ProfileError("no reference video could be measured")
     target = make_target(found)
-    target.save(folder / "target_profile.json")
-    print(f"target: {folder / 'target_profile.json'}")
+    target.save(target_path(config.workspace_dir))
+    print(f"target: {target_path(config.workspace_dir)}")
     if not project:
+        print(f"aims for the next video: {update_policy(config.workspace_dir, target)}")
         _print_metrics([(name, None, value) for name, value in target.metrics if name != "pacing" and value is not None])
         return
 
@@ -156,6 +136,7 @@ def profile(config: Config, project: Project | None) -> None:
     own = profile_video(finished, workspace / "finished_profile.json", transcriber, separator)
     comparison = style_distance(project.video_id, own.metrics, target)
     comparison.save(workspace / "style_comparison.json")
+    print(f"aims for the next video: {update_policy(config.workspace_dir, target)}")
     _print_metrics([(metric.name, metric.own, metric.target) for metric in comparison.metrics])
     print(f"style distance: {comparison.distance:.2f} (0 is the same style as the target, 1 is as far as possible)")
 
@@ -173,21 +154,6 @@ def _print_metrics(rows: list[tuple[str, float | None, float]]) -> None:
     for name, own, target in rows:
         yours = "" if own is None else f"yours {own:<9g}"
         print(f"  {name.replace('_', ' '):<30}{yours}target {target:g}")
-
-
-def _load_plan(video: Video, path: Path, recordings: list[Recording]) -> EditPlan:
-    """Refuse a plan that is invalid or was made for other files than the ones on disk now."""
-    edit_plan = EditPlan.load(path)
-    if edit_plan.video_id != video.project.video_id:
-        raise PlanError(f"{path} belongs to the video {edit_plan.video_id}")
-    if edit_plan.recordings != recordings:
-        raise PlanError(f"{path} was made for other recordings, run the plan command again")
-    problems = validate_plan(edit_plan, recordings)
-    # The files can change after ingest, and the plan is only right for the ones it was made from.
-    problems += [f"{item.path.name}: changed since ingest" for item in recordings if probe_recording(item.path, item.id) != item]
-    if problems:
-        raise PlanError(f"{path} cannot be used:\n  " + "\n  ".join(problems))
-    return edit_plan
 
 
 def cut(video: Video) -> None:
@@ -230,11 +196,6 @@ def main(arguments: list[str] | None = None) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 1
     return 0
-
-
-def _clock(seconds: float) -> str:
-    minutes, rest = divmod(round(seconds), 60)
-    return f"{minutes // 60}:{minutes % 60:02d}:{rest:02d}"
 
 
 if __name__ == "__main__":

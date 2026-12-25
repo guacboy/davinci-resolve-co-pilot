@@ -3,7 +3,7 @@
 Resolve accepts many bad spans without an error (see docs/m0_findings.md), so they must stop here.
 """
 
-from roughcut.plan.spans import keep_span
+from roughcut.plan.spans import keep_span, marker_span, plan_spans
 from roughcut.schemas.edit_plan import EditPlan
 from roughcut.schemas.recording import Recording
 
@@ -35,4 +35,7 @@ def validate_plan(plan: EditPlan, recordings: list[Recording]) -> list[str]:
             problems.append(f"{entry}: overlaps or comes before an earlier range of {keep.recording}")
         else:
             previous = (position, span.end_frame)
+    if not problems:
+        spans = plan_spans(plan, recordings)
+        problems = [f"{marker.id}: has a {marker.kind} marker, but is cut" for marker in plan.markers if not marker_span(marker, spans)]
     return problems

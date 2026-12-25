@@ -84,6 +84,13 @@ class Transcription(Settings):
     language: str = "en"
 
 
+class Summarizer(Settings):
+    """A small local model that writes a sentence or two about each chapter."""
+
+    server: Folder  # llama-server from llama.cpp
+    model: Folder  # a .gguf file
+
+
 class ReferenceVideo(Settings):
     weight: float = Field(1.0, gt=0)
     hook_seconds: float | None = Field(None, ge=0)
@@ -103,6 +110,7 @@ class Config(Settings):
     workspace_dir: Folder
     dead_air: DeadAir = DeadAir()
     transcription: Transcription = Transcription()
+    summarizer: Summarizer | None = None  # without it, chapters show their first words
     references: list[Reference] = []
 
     @field_validator("references")

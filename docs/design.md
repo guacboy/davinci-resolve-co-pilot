@@ -19,7 +19,8 @@ markers with notes, and intro and voiceover scripts. It never places music or ap
 
 ## Rules
 
-- Stages communicate through schema-validated files. Plans are immutable versions with a patch log.
+- Stages communicate through schema-validated files. Plans are immutable versions. Each version names the one
+  before it and holds all edits of the director, so the versions are the patch log.
 - Resolve changes only through `validate_plan`, `patch_plan` and `build_timeline`.
 - Every build exports a `.drp` backup first and creates a new timeline. It never edits an existing one.
 - Dead air requires a silent mic track and no notable event on the game track.
@@ -37,7 +38,7 @@ Both are ignored by git and have a committed example.
 
 | File | Keys |
 |---|---|
-| `config.yaml` | `library.sfx_dir`, `library.music_dir`, `library.png_dir`, `library.green_screen_dir`, `workspace_dir`, `dead_air.mic_silence_db`, `dead_air.min_silence_seconds`, `dead_air.game_event_db`, `dead_air.padding_ms`, `transcription.model`, `transcription.language`, `references` |
+| `config.yaml` | `library.sfx_dir`, `library.music_dir`, `library.png_dir`, `library.green_screen_dir`, `workspace_dir`, `dead_air.mic_silence_db`, `dead_air.min_silence_seconds`, `dead_air.game_event_db`, `dead_air.padding_ms`, `transcription.model`, `transcription.language`, `summarizer.server`, `summarizer.model`, `references` |
 | `projects/<video_id>.yaml` | `video_id`, `resolve_project_name`, `raw_footage_dir`, `voiceover_dir`, `final_video_dir`, `recording_order` |
 
 - Configured folders are read in place and never modified.
@@ -46,7 +47,7 @@ Both are ignored by git and have a committed example.
 - Recordings sort by the timestamp in the OBS file name, then by creation time. `recording_order` overrides both.
 - A 60 or 23.976 fps `.mp4` with rounded frame times (a remux from `.mkv`) is refused, because Resolve misreads its rate.
 - When `recording_order` is filled, recordings it leaves out are skipped.
-- `dead_air` and `transcription` are optional. `voiceover_dir` and `final_video_dir` may be empty.
+- `dead_air`, `transcription` and `summarizer` are optional. `voiceover_dir` and `final_video_dir` may be empty.
 
 ## Dead air
 
@@ -58,7 +59,7 @@ The project must be open in Resolve. The builder never switches projects or chan
 When Resolve is not running, the builder writes an `.otio` file, because `.fcpxml` loses the separate
 mic and game tracks.
 
-Scene detection, chapters and sound tags are not part of milestone 1. They come with 3, 4a and 4b.
+Sound tags are not built yet. They come with 4b.
 
 ## Labels from the finished edit
 
@@ -123,6 +124,36 @@ Reading the rendered video when the timeline is gone (Demucs and Whisper) is not
 - Within a creator, videos count by weight and not by length. The target weighs creators in the same way.
 - Videos shorter than 10 seconds, damaged ones and copies of the same file are named and skipped.
 - The style distance is the mean relative difference of all metrics that both sides have, from 0 to 1.
+
+## Director
+
+Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_index`, `get_chunk`,
+`get_style_policy`, `get_reference_profile`, `get_last_diff_report`, `patch_plan`, `validate_plan` and
+`build_timeline`. Sound effects, scripts and style guide sync come with 4b.
+
+- **Chapters** last about 4 minutes, or a fortieth of all footage if that is longer. They end at the longest pause
+  or at a scene change nearby. Scene changes come from PySceneDetect on one frame every two seconds.
+- **Summaries** come from a local model at the end of `ingest`. A chapter whose words did not change keeps its summary.
+  If the model fails, ingest warns and goes on without them.
+- **Blocks** are what the director edits: sentences (`rec01_seg_0012`) and gaps without speech of 2 seconds or more
+  (`rec01_gap_0012` follows sentence 12). Gaps longer than 30 seconds are divided into parts with `_1`, `_2` and so on.
+- **Edits** are `cut`, `keep`, `trim` and `draft`, which undoes an edit. They accept one block, a range or a chapter.
+  The kept ranges are always computed again from the draft and all edits, so the order of the edits does not matter.
+- Cutting a sentence also removes a short pause next to it, but never the padding of its neighbors.
+- Keeping a sentence does not bring back dead air around it. Keeping a gap by its own ID brings back all of it.
+- A trim falls between two words. It names the words that stay, or the seconds to remove.
+- **Patches** name the plan version they are based on, and an older one is refused. Entries with a problem are named
+  and left out while the rest is saved, so the director only sends the wrong ones again.
+- **Markers** sit on the first kept moment of their block. A marker on a block that is cut makes the plan invalid.
+  Colors: blue for memes and questions, pink for zooms, purple for music and sand for anything else.
+- A plan keeps the padding it was started with. A new `padding_ms` counts from the next `roughcut plan`.
+- Without a plan, the first call creates the draft of the silence baseline. Running `roughcut plan` starts over.
+- If a recording was transcribed again with other words, the newest plan is refused, because its IDs could mean
+  other footage.
+- `style_policy.json` holds the current habits, the target and the aim, which is a quarter of the way from the habits
+  to the target. The habits are the average of the five newest finished videos. Without any, the aim is the target.
+- An answer has at most about 14,000 characters and says how to get the rest. `director_log.jsonl` counts the characters
+  and estimated tokens of every call. There is no limit per video yet.
 
 ## Audio layout
 

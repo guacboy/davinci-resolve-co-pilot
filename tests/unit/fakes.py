@@ -103,9 +103,17 @@ class FakeTimeline:
         self.tracks = {"video": {1: []}, "audio": {1: []}}
         self.track_names: dict[int, str] = {}
         self.disabled: set[tuple[str, int]] = set()
+        self.markers: dict[int, tuple[str, str, str]] = {}
 
     def GetName(self):
         return self.name
+
+    def AddMarker(self, frame, color, name, note, _duration, _custom_data):
+        """Refuses a second marker on a frame. Accepts one past the end without a word, like Resolve."""
+        if frame in self.markers:
+            return False
+        self.markers[frame] = (color, name, note)
+        return True
 
     def GetStartFrame(self):
         return 3600 * round(float(self.settings["timelineFrameRate"]))

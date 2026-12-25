@@ -7,6 +7,9 @@ from pydantic import Field
 from roughcut.schemas.base import Record, StoredRecord
 from roughcut.schemas.recording import Recording
 
+BLOCK_ID = r"^rec\d{2,}_(seg_\d{4,}|gap_\d{4,}(_\d+)?)$"
+REASON = r"^[a-z_]{1,24}$"
+
 
 class Planner(Record):
     name: str
@@ -19,7 +22,28 @@ class Keep(Record):
     recording: str
     start: float
     end: float
-    reason: str = Field(pattern=r"^[a-z_]{1,24}$")
+    reason: str = Field(pattern=REASON)
+
+
+class Edit(Record):
+    """What the director decided about one block. Blocks without an edit stay as they are in the draft."""
+
+    id: str = Field(pattern=BLOCK_ID)
+    action: Literal["keep", "cut", "trim"]
+    reason: str = Field(pattern=REASON)
+    text: str | None = None  # trim: the words that stay
+    start: float = Field(0.0, ge=0)  # trim: seconds removed at the start
+    end: float = Field(0.0, ge=0)  # trim: seconds removed at the end
+
+
+class Marker(Record):
+    """An idea or question for the user. It sits on the first kept moment of its block."""
+
+    id: str = Field(pattern=BLOCK_ID)
+    kind: Literal["meme", "question", "zoom", "music", "other"]
+    note: str = Field(min_length=1, max_length=200)
+    recording: str
+    at: float  # source seconds
 
 
 class EditPlan(StoredRecord):
@@ -29,3 +53,11 @@ class EditPlan(StoredRecord):
     style_guide_version: str | None = None
     recordings: list[Recording] = []  # the files the plan was made for, without them it cannot be built
     keep: list[Keep]
+    padding: float | None = None  # seconds kept around words. The block IDs depend on it, so later versions keep it.
+    # Only in plans of a director. The kept ranges above always follow from the draft and the edits.
+    draft: str | None = None  # file name of the plan the edits start from
+    parent: str | None = None  # file name of the version before this one
+    segments_version: str | None = None  # fingerprint of the sentences the IDs refer to
+    edits: list[Edit] = []
+    markers: list[Marker] = []
+    notes: list[str] = []

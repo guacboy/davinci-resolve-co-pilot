@@ -4,16 +4,18 @@ Resolve keeps separate mic and game tracks when it imports .otio. Its .fcpxml im
 """
 
 import json
+from collections.abc import Sequence
 from fractions import Fraction
 from pathlib import Path
 
-from roughcut.plan.spans import Span
-from roughcut.resolve.tracks import BACKUP_TRACK, EMBEDDED_TRACK_NAMES, EMPTY_TRACK_NAMES
+from roughcut.plan.spans import Span, marker_frames
+from roughcut.resolve.tracks import BACKUP_TRACK, EMBEDDED_TRACK_NAMES, EMPTY_TRACK_NAMES, MARKER_COLORS
+from roughcut.schemas.edit_plan import Marker
 
 TIMELINE_START_SECONDS = 3600
 
 
-def write_otio(path: Path, timeline_name: str, spans: list[Span]) -> None:
+def write_otio(path: Path, timeline_name: str, spans: list[Span], markers: Sequence[Marker] = ()) -> None:
     tracks = [_track("Video", "Video 1", [_clip(span, link) for link, span in enumerate(spans, start=1)])]
     for number, name in enumerate(EMBEDDED_TRACK_NAMES, start=1):
         clips = [_clip(span, link, audio_track=number) for link, span in enumerate(spans, start=1)]
@@ -25,10 +27,20 @@ def write_otio(path: Path, timeline_name: str, spans: list[Span]) -> None:
         "name": timeline_name,
         "metadata": {"Resolve_OTIO": {"Resolve OTIO Meta Version": "1.0"}},
         "global_start_time": _time(TIMELINE_START_SECONDS * round(rate), rate),
-        "tracks": {"OTIO_SCHEMA": "Stack.1", "name": "tracks", "children": tracks},
+        "tracks": {
+            "OTIO_SCHEMA": "Stack.1", "name": "tracks", "children": tracks,
+            "markers": [_marker(marker, frame, rate) for marker, frame in zip(markers, marker_frames(markers, spans))],
+        },
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(timeline, indent=1), encoding="utf-8")
+
+
+def _marker(marker: Marker, frame: int, rate: Fraction) -> dict:
+    return {
+        "OTIO_SCHEMA": "Marker.2", "name": marker.kind, "color": MARKER_COLORS[marker.kind].upper(),
+        "marked_range": _time_range(frame, 1, rate), "metadata": {"Resolve_OTIO": {"Note": marker.note}},
+    }
 
 
 def _track(kind: str, name: str, clips: list[dict], enabled: bool = True) -> dict:

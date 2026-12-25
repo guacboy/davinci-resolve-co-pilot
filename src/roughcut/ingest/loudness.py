@@ -39,13 +39,14 @@ def find_silences(levels: np.ndarray, threshold_db: float) -> list[Interval]:
     return merge(quiet, gap=MAX_CLICK_SECONDS + WINDOW_SECONDS / 2)
 
 
-def find_events(levels: np.ndarray, above_typical_db: float) -> list[Interval]:
-    """Ranges clearly louder than the track usually is."""
-    if not len(levels):
+def find_events(levels: np.ndarray, above_typical_db: float, silence_db: float = -np.inf) -> list[Interval]:
+    """Ranges clearly louder than the track usually is, not counting what is quieter than silence_db."""
+    sounding = levels[levels >= silence_db]
+    if not len(sounding):
         return []
     width = round(EVENT_SMOOTHING_SECONDS / WINDOW_SECONDS)
     power = np.convolve(10 ** (levels / 10), np.ones(width) / width, mode="full")[width // 2:][:len(levels)]
-    typical = max(float(np.median(levels)), QUIETEST_TYPICAL_DB)
+    typical = max(float(np.median(sounding)), QUIETEST_TYPICAL_DB)
     threshold = max(typical + above_typical_db, QUIETEST_EVENT_DB)
     return merge(_ranges(10 * np.log10(np.maximum(power, 1e-12)) > threshold), gap=EVENT_JOIN_SECONDS)
 

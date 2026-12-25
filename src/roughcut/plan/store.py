@@ -15,10 +15,17 @@ def _versions(folder: Path) -> dict[int, Path]:
     return {int(match[1]): path for match, path in matches if match}
 
 
-def save_new_version(plan: EditPlan, folder: Path) -> Path:
-    path = folder / f"edit_plan_v{max(_versions(folder), default=0) + 1:03d}.json"
-    plan.save(path)
-    return path
+def save_new_version(plan: EditPlan, folder: Path, version: int | None = None) -> Path:
+    """Save under the next free number, or refuse when the given number was taken by another program meanwhile."""
+    while True:
+        number = version or max(_versions(folder), default=0) + 1
+        path = folder / f"edit_plan_v{number:03d}.json"
+        try:
+            plan.save(path, replace=False)
+            return path
+        except FileExistsError as error:
+            if version:
+                raise PlanError(f"version {version} was saved by another program meanwhile, look at what changed before you patch it") from error
 
 
 def plan_in_name(timeline_name: str, folder: Path) -> Path | None:

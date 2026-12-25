@@ -1,18 +1,22 @@
 """Create a rough-cut timeline in the open Resolve project."""
 
 import os
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 
 from roughcut.errors import BuildError
-from roughcut.plan.spans import Span
+from roughcut.plan.spans import Span, marker_frames
 from roughcut.resolve.project import open_project, timelines
-from roughcut.resolve.tracks import BACKUP_TRACK, EMBEDDED_TRACK_NAMES, EMPTY_TRACK_NAMES
+from roughcut.resolve.tracks import BACKUP_TRACK, EMBEDDED_TRACK_NAMES, EMPTY_TRACK_NAMES, MARKER_COLORS
+from roughcut.schemas.edit_plan import Marker
 from roughcut.schemas.recording import Recording
 from roughcut.timebase import rate_name
 
 
-def build_timeline(resolve, project_name: str, timeline_name: str, spans: list[Span], backup_dir: Path) -> str:
+def build_timeline(
+    resolve, project_name: str, timeline_name: str, spans: list[Span], backup_dir: Path, markers: Sequence[Marker] = (),
+) -> str:
     """Back up the project, then place all spans on a new timeline. Returns the timeline name.
 
     Existing timelines are never touched. A timeline that does not match the plan is removed again.
@@ -39,6 +43,7 @@ def build_timeline(resolve, project_name: str, timeline_name: str, spans: list[S
             raise BuildError("Resolve refused the cuts and placed nothing")
         _check_result(timeline, spans)
         _label_tracks(timeline)
+        _add_markers(timeline, spans, markers)
     except BaseException:
         if previous:
             project.SetCurrentTimeline(previous)
@@ -133,6 +138,13 @@ def _check_result(timeline, spans: list[Span]) -> None:
         audio = timeline.GetItemListInTrack("audio", track) or []
         if [(item.GetStart(), item.GetEnd()) for item in audio] != edges:
             raise BuildError(f"audio track {track} ({name}) does not line up with the video")
+
+
+def _add_markers(timeline, spans: list[Span], markers: Sequence[Marker]) -> None:
+    for marker, frame in zip(markers, marker_frames(markers, spans)):
+        # AddMarker counts from the start of the timeline, unlike the positions of clips.
+        if not timeline.AddMarker(frame, MARKER_COLORS[marker.kind], marker.kind, marker.note, 1, marker.id):
+            raise BuildError(f"Resolve refused the marker on {marker.id}")
 
 
 def _label_tracks(timeline) -> None:

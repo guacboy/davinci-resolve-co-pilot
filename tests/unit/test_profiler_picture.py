@@ -1,14 +1,11 @@
-"""Cuts and zooms in generated videos with known edits. Needs the profiler packages."""
+"""Cuts and zooms in generated videos with known edits."""
 
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 
+import cv2
 import numpy as np
 import pytest
-
-pytest.importorskip("scenedetect")
-
-import cv2
 from edited_video import REMOVED, SIZE, draw_scene, write_video
 
 from roughcut.errors import ProfileError

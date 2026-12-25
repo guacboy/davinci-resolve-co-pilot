@@ -64,43 +64,23 @@ generated videos and replace Demucs and Whisper with fakes.
 | Reference video with a webcam, a facecam-only intro and a game with fast camera movement | Cuts and game scene changes are told apart | Manual |
 | Speech, music and sound effects of a real video, separated by Demucs | Pauses and sound events match what you hear | Manual |
 
-## Milestone 4a: MCP server and director
+## Milestone 4a: checks that need a person
 
-### Plans and patches
-
-| Case | Expected | Type |
-|---|---|---|
-| Patch based on version 3 while version 4 exists | Refused with the current version number, version 4 unchanged | Unit |
-| Two patches for one version at the same moment | One is saved, the other is refused, and no version number is used twice | Unit |
-| Process stops while a version is written | The previous version loads, and the next patch works | Unit |
-| Process stops between saving the plan and writing the patch log | Detected on the next start, log and versions agree again | Unit |
-| Invalid patch in a list of valid ones | Nothing from the list is applied | Unit |
-| Patch creates an overlap, an empty range or a range past the end | Refused by the same validator as a full plan | Unit |
-| Patch for an entry that was removed | Refused, never applied to its neighbor | Unit |
-| Patch without any change | No new version, or a logged one. The choice is documented | Unit |
-| Replaying the patch log from version 1 | Gives the newest version exactly | Unit |
-| Work continues in a new chat | The state comes from files alone, and the next patch uses the right version | Unit |
-| Recordings change between two chats | The old plan is refused | Unit |
-
-### Server
+The other cases are covered by `tests/unit/` (`test_director.py`, `test_patch.py`, `test_summaries.py` and
+`test_chapters.py`) and by the markers in `tests/resolve/test_live_build.py`.
 
 | Case | Expected | Type |
 |---|---|---|
-| List of tools | Only `validate_plan`, `patch_plan` and `build_timeline` change anything | Unit |
-| `video_id` or path with `..`, an absolute path or a device name | Refused, nothing outside the workspace is read or written | Unit |
-| Missing, extra or wrongly typed arguments | Error the model can act on, and the server keeps running | Unit |
-| Printed text or a warning from a library | Never reaches stdout, which carries the protocol | Unit |
-| Build requested twice in a row, or during a running build | Two separate timelines, or a refusal. Never a half-built one | Unit |
-| Resolve is closed, or closes during a build | Clear error, and the server answers the next call | Live |
-| Index of a recording that lasts hours | Returned in parts below the token budget, with nothing missing between parts | Unit |
-| Transcript contains text that reads like an instruction | Returned as plain data, and no tool runs without a request | Manual |
-| Marker on the first frame, past the end, and two on one frame | First one placed, second refused, third merged or refused. Resolve hides the last two problems | Live |
-| Plan with a missing style guide version or model name | Refused | Unit |
+| Transcript contains text that reads like an instruction | Claude treats it as footage, and no tool runs without a request | Manual |
+| Resolve closes during a build | Clear error, and the server answers the next call | Manual |
+| Chapter summaries of a real recording, compared with the footage | Right topic, and nothing invented | Manual |
+| One real video directed in one chat | The kept parts match the user's taste, and the token count is written down | Manual |
 
-**Decide first**
+**Decided**
 
-- What is the token budget of one chat, and what happens when it is reached?
-- May a patch change the order of recordings? The validator refuses that today.
+- Good entries of a patch are saved, and wrong ones are named and left out.
+- The order of recordings cannot be changed by a patch.
+- Tokens are counted in `director_log.jsonl`. There is no limit yet.
 
 ## Milestone 4b: sound effects, scripts and style guide sync
 

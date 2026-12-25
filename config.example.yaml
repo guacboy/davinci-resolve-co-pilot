@@ -21,6 +21,12 @@ transcription:
   model: "large-v3-turbo"
   language: "en"
 
+# Optional. A small local model that sums up each chapter for the director, see README.md.
+# Remove it if you have not downloaded the model. Chapters then show their first words.
+summarizer:
+  server: "./local_ai/llama.cpp/llama-server.exe"
+  model: "./local_ai/models/gemma-4-E4B-it-Q4_0.gguf"
+
 # Finished videos of creators you want to learn from. Every video in a folder is measured.
 references: []
 # Example:

@@ -9,6 +9,7 @@ from roughcut.errors import BuildError, RecordingError
 from roughcut.media.probe import probe_recording
 from roughcut.plan.spans import Span
 from roughcut.resolve.build_timeline import build_timeline
+from roughcut.schemas.edit_plan import Marker
 
 pytestmark = live
 
@@ -38,7 +39,11 @@ def test_cuts_tracks_and_names(resolve, recordings, tmp_path):
     project = resolve.GetProjectManager().GetCurrentProject()
     before = snapshot(project)
 
-    name = build_timeline(resolve, SCRATCH, "live cut", spans, tmp_path)
+    markers = [
+        Marker(id="rec01_seg_0001", kind=kind, note=f"{kind} idea", recording=recording, at=at)
+        for kind, recording, at in (("meme", "rec01", 0.0), ("zoom", "rec01", 3.0), ("music", "rec01", 3.0), ("other", "rec02", 1.0))
+    ]
+    name = build_timeline(resolve, SCRATCH, "live cut", spans, tmp_path, markers)
     timeline = project.GetCurrentTimeline()
     assert timeline.GetName() == name
     assert float(timeline.GetSettings()["timelineFrameRate"]) == 60  # the scratch project itself is 24
@@ -52,6 +57,9 @@ def test_cuts_tracks_and_names(resolve, recordings, tmp_path):
     assert [timeline.GetTrackName("audio", track) for track in range(1, 6)] == TRACK_NAMES
     assert [timeline.GetIsTrackEnabled("audio", track) for track in range(1, 6)] == [False, True, True, True, True]
     assert len(list(tmp_path.glob("*.drp"))) == 1
+    assert {round(frame): (marker["color"], marker["name"], marker["note"]) for frame, marker in timeline.GetMarkers().items()} == {
+        0: ("Blue", "meme", "meme idea"), 78: ("Pink", "zoom", "zoom idea"), 79: ("Purple", "music", "music idea"), 168: ("Sand", "other", "other idea"),
+    }
 
     again = build_timeline(resolve, SCRATCH, "live cut", spans[:1], tmp_path)
     assert again == f"{name} (2)"
