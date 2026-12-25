@@ -25,6 +25,7 @@ markers with notes, and intro and voiceover scripts. It never places music or ap
 - Dead air requires a silent mic track and no notable event on the game track.
 - Cuts keep 100 to 200 ms of padding.
 - Every plan and training example records its schema version, style guide version and planner model.
+- A plan stores the recordings it was made for, with file size and time, and builds only with those.
 - Labels come from the final cut against the raw footage, never against the planner's draft.
 - Evaluation splits by whole video and compares plans from the same model only.
 - Media, reference videos and private data never enter the repo.
@@ -36,13 +37,28 @@ Both are ignored by git and have a committed example.
 
 | File | Keys |
 |---|---|
-| `config.yaml` | `library.sfx_dir`, `library.music_dir`, `library.png_dir`, `library.green_screen_dir`, `workspace_dir` |
+| `config.yaml` | `library.sfx_dir`, `library.music_dir`, `library.png_dir`, `library.green_screen_dir`, `workspace_dir`, `dead_air.mic_silence_db`, `dead_air.min_silence_seconds`, `dead_air.game_event_db`, `dead_air.padding_ms`, `transcription.model`, `transcription.language` |
 | `projects/<video_id>.yaml` | `video_id`, `resolve_project_name`, `raw_footage_dir`, `voiceover_dir`, `final_video_dir`, `recording_order` |
 
 - Configured folders are read in place and never modified.
 - When folders are nested, the most specific one decides a clip's type. Two roles on one folder is an error.
 - `final_video_dir` may be empty or missing until the video is finished.
 - Recordings sort by the timestamp in the OBS file name, then by creation time. `recording_order` overrides both.
+- A 60 or 23.976 fps `.mp4` with rounded frame times (a remux from `.mkv`) is refused, because Resolve misreads its rate.
+- When `recording_order` is filled, recordings it leaves out are skipped.
+- `dead_air` and `transcription` are optional. `voiceover_dir` and `final_video_dir` may be empty.
+
+## Dead air
+
+1. Quiet mic ranges are found by loudness. A recognized word inside one ends it, so quiet speech stays.
+2. Game events are ranges clearly louder than the game track usually is. They are never cut.
+3. What remains is cut, minus the padding on each side that borders kept material.
+
+The project must be open in Resolve. The builder never switches projects or changes project settings.
+When Resolve is not running, the builder writes an `.otio` file, because `.fcpxml` loses the separate
+mic and game tracks.
+
+Scene detection, chapters and sound tags are not part of milestone 1. They come with 3, 4a and 4b.
 
 ## Audio layout
 
@@ -58,7 +74,7 @@ Both are ignored by git and have a committed example.
 
 ```
 src/roughcut/
-  config.py, timebase.py, cli.py
+  config.py, errors.py, intervals.py, timebase.py, cli.py
   schemas/  media/  ingest/  profiler/  planners/  plan/
   resolve/     only bridge.py imports DaVinciResolveScript
   diff/  mcp_server/  training/  evaluation/

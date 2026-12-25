@@ -1,0 +1,160 @@
+"""Transcription, segments, quiet speech and the transcript cache."""
+
+import os
+import shutil
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from fakes import FakeTranscriber
+
+from roughcut.config import DeadAir
+from roughcut.ingest import transcribe
+from roughcut.ingest.index import index_recording
+from roughcut.ingest.segments import make_segments
+from roughcut.ingest.transcribe import Transcriber, split_points
+from roughcut.media.audio import SAMPLE_RATE
+from roughcut.media.probe import probe_recording
+from roughcut.planners.silence_baseline import keep_ranges
+from roughcut.schemas.chunk_index import Word
+
+
+def word(start: float, end: float, text: str = "hello") -> Word:
+    return Word(start=start, end=end, text=text)
+
+
+@pytest.mark.parametrize(("duration", "silences", "expected"), [
+    (0, [], []),
+    (600, [], [(0, 600)]),
+    (1300, [], [(0, 600), (600, 1200), (1200, 1300)]),
+    (1000, [(500, 520)], [(0, 510), (510, 1000)]),
+    (1000, [(310, 330), (590, 610), (598, 604)], [(0, 600), (600, 1000)]),
+    (1000, [(100, 200)], [(0, 600), (600, 1000)]),
+    (1000, [(0, 1000)], [(0, 500), (500, 1000)]),
+])
+def test_split_points(duration, silences, expected):
+    assert split_points(duration, silences) == expected
+
+
+class FakeModel:
+    """Hears one word at the loudest sample of each piece. Fails on a silent piece like faster-whisper."""
+
+    def transcribe(self, piece, **_options):
+        if not piece.any():
+            raise IndexError("list index out of range")
+        start = float(np.argmax(piece)) / SAMPLE_RATE
+        return [SimpleNamespace(words=[SimpleNamespace(start=start, end=start + 0.25, word=" hi")])], None
+
+
+def test_words_keep_their_time_after_a_split(monkeypatch, capsys):
+    monkeypatch.setattr(transcribe, "PIECE_SECONDS", 10)
+    transcriber = Transcriber("fake", "en")
+    vars(transcriber)["_model"] = FakeModel()  # fills the cached property, so no model is loaded
+    samples = np.zeros(35 * SAMPLE_RATE, dtype=np.int16)
+    for second in (2, 9, 33):
+        samples[second * SAMPLE_RATE] = 20000
+    # Pieces: 0 to 8, 8 to 18, 18 to 28 (silent), 28 to 35.
+    words = transcriber.words(samples, [(7, 9)])
+    assert [(heard.start, heard.end, heard.text) for heard in words] == [(2, 2.25, "hi"), (9, 9.25, "hi"), (33, 33.25, "hi")]
+    assert "no words recognized from 18 s to 28 s" in capsys.readouterr().out
+
+
+def test_segments():
+    words = [
+        word(0.04, 0.5, "Um,"), word(0.52, 0.9, "Hello"), word(1.0, 1.26, "there."), word(1.3, 1.5, "Next"),
+        word(2.2, 2.4, "pause"), word(2.5, 17.1, "long"), word(17.2, 17.6, "over"),
+    ]
+    found = [(part.id, part.start, part.end, part.text) for part in make_segments(words, "rec02")]
+    assert found == [
+        ("rec02_seg_0001", 0.5, 1.3, "Hello there."),
+        ("rec02_seg_0002", 1.3, 1.5, "Next"),
+        ("rec02_seg_0003", 2.2, 17.1, "pause long"),
+        ("rec02_seg_0004", 17.2, 17.6, "over"),
+    ]
+    assert make_segments([], "rec01") == make_segments([word(0, 1, "uh")], "rec01") == []
+
+
+@pytest.fixture(scope="module")
+def silent_mic(make_obs_file, tmp_path_factory):
+    """Six seconds without mic sound and one loud game moment from 4.0 to 4.5."""
+    folder = tmp_path_factory.mktemp("silent mic")
+    return make_obs_file(folder / "clip.mkv", seconds=6, game="0.3*sin(2*PI*440*t)*between(t,4,4.5)")
+
+
+@pytest.fixture
+def index(silent_mic, tmp_path):
+    """Index a private copy of the clip, so a test can change the file."""
+    path = shutil.copy2(silent_mic, tmp_path / "clip.mkv")
+
+    def run(transcriber):
+        return index_recording(probe_recording(path, "rec01"), DeadAir(), transcriber, tmp_path / "workspace")
+
+    return run
+
+
+def test_quiet_word_and_game_event_are_kept(index):
+    found = index(FakeTranscriber(words=[word(1, 1.5)]))
+    assert found.mic_silences == [pytest.approx((0, 1)), pytest.approx((1.5, 6))]
+    assert found.game_events == [pytest.approx((3.85, 4.65), abs=0.021)]
+    assert [part.text for part in found.segments] == ["hello"]
+    kept = keep_ranges(found.mic_silences, found.game_events, found.recording.duration, 0.15)
+    assert kept == [pytest.approx((0.85, 1.65)), pytest.approx((3.7, 4.8), abs=0.021)]
+
+
+def test_quiet_word_without_length_is_kept(index):
+    """Whisper gives some short words the same start and end time."""
+    found = index(FakeTranscriber(words=[word(2, 2)]))
+    kept = keep_ranges(found.mic_silences, [], found.recording.duration, 0.15)
+    assert any(start < 2 < end for start, end in kept), f"the word at 2 s is cut, kept: {kept}"
+
+
+def test_silences_between_words_can_be_too_short(index):
+    found = index(FakeTranscriber(words=[word(0.6, 1), word(1.6, 5.4)]))
+    assert found.mic_silences == []
+
+
+def test_cache_is_reused_only_while_nothing_changed(index, tmp_path):
+    first = FakeTranscriber(words=[word(1, 1.5, "first")])
+    index(first)
+    again = FakeTranscriber(words=[word(1, 1.5, "again")])
+    assert index(again).segments[0].text == "first"
+    assert (first.calls, again.calls) == (1, 0)
+
+    for changed in (FakeTranscriber(model="large"), FakeTranscriber(model="large", language="nl")):
+        index(changed)
+        assert changed.calls == 1
+
+    clip = tmp_path / "clip.mkv"
+    os.utime(clip, ns=(0, clip.stat().st_mtime_ns + 1_000_000))
+    touched = FakeTranscriber(model="large", language="nl")
+    index(touched)
+    assert touched.calls == 1
+
+
+@pytest.mark.parametrize("damage", [
+    lambda data: b"",
+    lambda data: data[:len(data) // 2],
+    lambda data: b"\xff\xfe" + data,
+    lambda data: data.replace(b'"schema_version": 1', b'"schema_version": 2'),
+], ids=["empty", "cut off", "wrong encoding", "newer version"])
+def test_damaged_cache_is_rebuilt(index, tmp_path, damage):
+    index(FakeTranscriber())
+    cache = tmp_path / "workspace" / "transcripts" / "clip.mkv.json"
+    intact = cache.read_bytes()
+    assert damage(intact) != intact
+    cache.write_bytes(damage(intact))
+    fresh = FakeTranscriber()
+    index(fresh)
+    assert fresh.calls == 1
+    assert cache.read_bytes() == intact
+
+
+def test_failed_transcription_leaves_no_audio_behind(index, tmp_path):
+    """Decoded audio is about 230 MB per hour of recording."""
+    class OutOfMemory(FakeTranscriber):
+        def words(self, samples, silences):
+            raise RuntimeError("CUDA out of memory")
+
+    with pytest.raises(RuntimeError, match="CUDA"):
+        index(OutOfMemory())
+    assert [path.name for path in (tmp_path / "workspace").rglob("*.pcm")] == []

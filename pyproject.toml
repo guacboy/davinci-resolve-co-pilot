@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "roughcut"
+version = "0.1.0"
+description = "Local-first rough-cut co-pilot for DaVinci Resolve Studio"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "faster-whisper>=1.2,<2",
+    "numpy>=2,<3",
+    "pydantic>=2.14,<3",
+    "pyyaml>=6,<7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=9,<10"]
+
+[project.scripts]
+roughcut = "roughcut.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

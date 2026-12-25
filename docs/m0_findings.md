@@ -60,7 +60,28 @@ Appending 400 cuts took 11.6 s with every position exact, and reading them back 
 ## Backup and fallback files
 
 `.drp`, `.edl`, `.otio` and `.fcpxml` all export. The `.fcpxml` export is a folder containing
-`Info.fcpxml`. Importing these files back was not tested.
+`Info.fcpxml`. Importing `.drp` and `.edl` files back was not tested.
+
+## Added in milestone 1
+
+- A timeline can use a whole frame rate that differs from its project, such as 60 in a 24 fps project.
+  Fractional rates such as 59.94 are refused unless the project itself uses that rate.
+- The project frame rate is locked once the project has a timeline. Imported media does not lock it.
+- `.otio` import keeps the three embedded audio tracks, track names and the disabled backup track.
+  `.fcpxml` import keeps one audio track. The timeline can open at the wrong
+  rate: 59.94 became 60 in a 24 fps project, and 60 became 24 in one that already had a timeline.
+  Import into a project that uses the rate of the recordings.
+- `ExportProject` includes changes that were not saved yet. It fails for a project that was never saved.
+- An `.mp4` remuxed from `.mkv` keeps frame times rounded to 1 ms. Resolve then reads 60 fps as 59.94 and
+  23.976 as 24. Setting the clip to 60 fps by hand does not repair it: the picture ran 0.6 s ahead of the
+  sound after 10 minutes. The probe refuses these files before transcription. Copying them into a new `.mkv`
+  with ffmpeg gave exact frames and sync. The other rates OBS offers were read correctly. The remuxes were
+  made with ffmpeg, not with OBS.
+- When the video of a file starts later than its audio, Resolve counts frames from the start of the file.
+- When the audio of an `.mkv` starts 0.5 s later than its video, Resolve places it another 0.5 s too late.
+  The same file as `.mp4` is correct. Nothing checks for this yet.
+- Resolve closed once during a script that imported a timeline, switched scratch projects and imported a
+  still image. A similar sequence ran without a problem, so the cause is unknown.
 
 ## Still open
 
