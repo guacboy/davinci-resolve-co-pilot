@@ -6,6 +6,7 @@ from pathlib import Path
 
 from roughcut.errors import BuildError
 from roughcut.plan.spans import Span
+from roughcut.resolve.project import open_project, timelines
 from roughcut.resolve.tracks import BACKUP_TRACK, EMBEDDED_TRACK_NAMES, EMPTY_TRACK_NAMES
 from roughcut.schemas.recording import Recording
 from roughcut.timebase import rate_name
@@ -16,9 +17,8 @@ def build_timeline(resolve, project_name: str, timeline_name: str, spans: list[S
 
     Existing timelines are never touched. A timeline that does not match the plan is removed again.
     """
-    manager = resolve.GetProjectManager()
-    project = _open_project(manager, project_name)
-    _back_up(manager, project_name, backup_dir)
+    project = open_project(resolve, project_name)
+    _back_up(resolve.GetProjectManager(), project_name, backup_dir)
 
     pool = project.GetMediaPool()
     previous = project.GetCurrentTimeline()
@@ -45,15 +45,6 @@ def build_timeline(resolve, project_name: str, timeline_name: str, spans: list[S
         pool.DeleteTimelines([timeline])
         raise
     return name
-
-
-def _open_project(manager, project_name: str):
-    """Switching projects could discard unsaved work, so the user opens the project."""
-    project = manager.GetCurrentProject()
-    if not project or project.GetName() != project_name:
-        current = project.GetName() if project else "nothing"
-        raise BuildError(f"open the project {project_name} in Resolve first (open now: {current})")
-    return project
 
 
 def _back_up(manager, project_name: str, backup_dir: Path) -> None:
@@ -90,7 +81,7 @@ def _path_key(path: str | Path) -> str:
 
 
 def _free_name(project, wanted: str) -> str:
-    taken = {project.GetTimelineByIndex(index).GetName() for index in range(1, project.GetTimelineCount() + 1)}
+    taken = {timeline.GetName() for timeline in timelines(project)}
     name, copy = wanted, 1
     while name in taken:
         copy += 1

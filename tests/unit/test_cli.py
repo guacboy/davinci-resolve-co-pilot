@@ -1,11 +1,12 @@
 """Whole commands on generated recordings, with a fake Resolve and a fake speech model."""
 
 import json
+import os
 import shutil
 
 import pytest
 import yaml
-from fakes import FakeResolve, FakeTranscriber
+from fakes import FakeClip, FakeItem, FakeResolve, FakeTranscriber
 
 from roughcut import cli
 from roughcut.errors import ResolveUnavailable
@@ -136,3 +137,122 @@ def test_plan_made_before_the_recordings_were_renumbered(run, resolve, raw):
     run("ingest")
     assert run("build") == 1
     assert resolve.log == []
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    return tmp_path / "work" / "my-video"
+
+
+def final_and_report(workspace) -> tuple[dict, dict]:
+    return tuple(json.loads((workspace / name).read_text(encoding="utf-8")) for name in ("final_cut.json", "diff_report.json"))
+
+
+def test_diff_of_an_untouched_build_equals_the_plan(run, resolve, workspace, capsys):
+    run("cut")
+    log = list(resolve.log)
+    assert run("diff") == 0
+    final, report = final_and_report(workspace)
+    keep = json.loads((workspace / "plans" / "edit_plan_v001.json").read_text(encoding="utf-8"))["keep"]
+    assert [(item["recording"], item["start"], item["end"]) for item in final["kept"]] == [
+        (item["recording"], pytest.approx(item["start"]), pytest.approx(item["end"])) for item in keep
+    ]
+    assert final["shown"] == final["kept"]
+    assert (final["repeated"], final["mic_only"], report["added"]) == ([], [], {})
+    assert (report["precision"], report["recall"], report["removed_count"], report["reordered"]) == (1, 1, 0, False)
+    assert resolve.log == log
+    assert "100% of the plan stayed" in capsys.readouterr().out
+
+
+def test_diff_uses_the_plan_in_the_timeline_name(run, resolve, workspace, capsys):
+    run("cut")
+    run("plan")
+    for name, plan in (
+        ("my-video edit_plan_v001", "edit_plan_v001.json"), ("my-video edit_plan_v001 (2)", "edit_plan_v001.json"),
+        ("Final", "edit_plan_v002.json"),
+    ):
+        resolve.current.name = name
+        capsys.readouterr()
+        assert run("diff") == 0
+        assert final_and_report(workspace)[1]["plan"] == plan
+        warning = "warning: the name Final holds no plan, so the edit is compared with the newest one, edit_plan_v002.json"
+        assert (warning in capsys.readouterr().out) == (name == "Final")
+    assert run("diff", "--plan", workspace / "plans" / "edit_plan_v001.json") == 0
+    assert final_and_report(workspace)[1]["plan"] == "edit_plan_v001.json"
+
+
+def test_diff_does_not_swap_a_deleted_plan_for_another(run, resolve, workspace, capsys):
+    """The timeline says it was built from version 1, so comparing it with version 2 gives false edits."""
+    run("cut")
+    run("plan")
+    (workspace / "plans" / "edit_plan_v001.json").unlink()
+    assert run("diff") == 1
+    assert "edit_plan_v001" in capsys.readouterr().err
+    assert run("diff", "--plan", workspace / "plans" / "edit_plan_v002.json") == 0
+    assert final_and_report(workspace)[1]["plan"] == "edit_plan_v002.json"
+
+
+def second_build(run, _resolve, _raw):
+    run("build")
+
+
+def close_project(_run, resolve, _raw):
+    resolve.name = None
+
+
+def move_recording(_run, _resolve, raw):
+    (raw / FIRST).rename(raw / "renamed.mkv")
+
+
+def touch_recording(_run, _resolve, raw):
+    os.utime(raw / FIRST, ns=(0, 1_000_000_000))
+
+
+def empty_timeline(_run, resolve, _raw):
+    for tracks in resolve.current.tracks.values():
+        for items in tracks.values():
+            items.clear()
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    (second_build, "my-video edit_plan_v001, my-video edit_plan_v001 (2)"),
+    (close_project, "open the project My Video"),
+    (move_recording, FIRST),
+    (touch_recording, f"{FIRST}: changed since ingest"),
+    (empty_timeline, "is empty"),
+])
+def test_refused_diff_leaves_earlier_labels_alone(run, resolve, raw, workspace, capsys, change, message):
+    run("cut")
+    run("diff")
+    before = [(workspace / name).read_bytes() for name in ("final_cut.json", "diff_report.json")]
+    change(run, resolve, raw)
+    capsys.readouterr()
+    assert run("diff") == 1
+    assert message in capsys.readouterr().err
+    assert [(workspace / name).read_bytes() for name in ("final_cut.json", "diff_report.json")] == before
+
+
+def test_diff_needs_resolve(run, monkeypatch, workspace, capsys):
+    def refuse():
+        raise ResolveUnavailable("Resolve is not reachable")
+
+    run("cut")
+    monkeypatch.setattr(cli, "connect", refuse)
+    assert run("diff") == 1
+    assert "Resolve is not reachable" in capsys.readouterr().err
+    assert not (workspace / "final_cut.json").exists()
+
+
+def test_diff_warns_about_what_it_cannot_label(run, resolve, workspace, capsys):
+    """The second recording is gone, one file is from nowhere, and a Fusion clip hides its content."""
+    run("cut")
+    video = resolve.current.tracks["video"]
+    end = video[1].pop().start
+    video[1].append(FakeItem(end, end + 60, 0, 60, clip=FakeClip("", "")))
+    video[2] = [FakeItem(end, end + 30, 0, 30, clip=FakeClip("E:/Downloads/meme.mp4", "30"))]
+    assert run("diff") == 0
+    out = capsys.readouterr().out
+    assert "meme.mp4 is not in any configured folder" in out
+    assert "cannot be read, so footage inside it is missing" in out
+    assert f"nothing of {SECOND} is in the finished timeline" in out
+    assert final_and_report(workspace)[1]["added"] == {"unknown": 1}

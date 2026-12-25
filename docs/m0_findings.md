@@ -80,8 +80,29 @@ Appending 400 cuts took 11.6 s with every position exact, and reading them back 
 - When the video of a file starts later than its audio, Resolve counts frames from the start of the file.
 - When the audio of an `.mkv` starts 0.5 s later than its video, Resolve places it another 0.5 s too late.
   The same file as `.mp4` is correct. Nothing checks for this yet.
-- Resolve closed once during a script that imported a timeline, switched scratch projects and imported a
-  still image. A similar sequence ran without a problem, so the cause is unknown.
+- Resolve crashed twice during test scripts that create and delete scratch projects. The second time it
+  left a crash dump (memory access error) right after a new timeline was opened. Repeating those steps 15
+  times, with and without a still image, did not crash it, so the cause is unknown.
+
+## Added in milestone 2
+
+- The reported source end is one frame short when the source and timeline rates differ, such as 59.94 in
+  a 60 fps timeline. Source start plus duration gives the right frame. In 180 random cuts at 60, 59.94 and
+  30 fps it was exact in a 60 fps timeline.
+- A 60 fps source in a 59.94 fps timeline really loses its last frame, because the timeline has no room for
+  it. Labels are one frame short there.
+- The reported source start is always rounded down to a whole frame. Checked at 63 trims and 20 extensions
+  each for 59.94, 30 and 23.976 fps in a 60 fps timeline, up to 3 hours into a recording.
+- A reversed clip reports its last frame first and an end one below its first frame. A freeze frame
+  reports the same start and end.
+- A compound clip reports a source range in timeline frames and its content counts from 0. This also
+  holds for a compound clip inside another one, a trimmed one and one with changed speed.
+- `CreateCompoundClip` with video items only leaves their sound outside the compound clip.
+- A Fusion clip has no file path and its content cannot be read.
+- Titles and generators have no media pool item. Transitions are listed as items of the same track.
+- `GetSourceAudioChannelMapping` gives the channel numbers in the file, which identify mix, mic and game.
+- `GetProperties` returns nothing for a timeline that is not the open one.
+- Reading 500 cuts with their sound took 6 s.
 
 ## Still open
 

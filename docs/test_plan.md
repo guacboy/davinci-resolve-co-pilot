@@ -27,40 +27,18 @@ Milestones and their gates are defined in [design.md](design.md). Measured Resol
 | GPU runs out of memory during transcription | Readable error, no leftover audio files | Manual |
 | `.otio` file imported into a project with the right rate | Same cuts, track names and disabled backup track | Live |
 
-## Milestone 2: timeline reader and diff
+## Milestone 2: checks that need a person
 
-Every test starts from a timeline with known cuts, makes one known edit and compares the exact labels.
+The other cases are covered by `tests/unit/` and `tests/resolve/test_live_diff.py`.
 
 | Case | Expected | Type |
 |---|---|---|
-| Nothing was changed | The labels equal the plan | Live |
-| Cut start or end trimmed by one frame | That edge moves one frame, everything else is equal | Live |
-| Sections reordered | Kept ranges are right and the new order is recorded | Live |
-| One clip cut in half, both halves kept | One kept range, no removed footage between them | Unit |
-| Clip cut in half with the middle removed | Two kept ranges with the exact gap | Unit |
-| Same source range used twice | Kept once, and the repeat is recorded | Unit |
-| Clip at 200% and 50% speed | The full source range counts as kept, and the speed is recorded | Live |
-| Reversed clip or freeze frame | Source range is never negative or empty | Live |
-| Clips inside a compound clip, and one compound clip inside another | Source ranges are found at every depth, limited to the part that is visible | Live |
-| 59.94 fps source, where Resolve reports the source end one frame short | No label for the missing frame | Live |
-| Real trim of one frame at the end of a 59.94 fps clip | Behaves the same on every run, and the limit is documented | Live |
-| Sound effect moved, replaced or deleted | One label with the old and new position, not a removal plus an unrelated addition | Unit |
-| Media that is not in any configured folder | Reported as unknown, never guessed | Unit |
-| PNG and green screen files | Classified by folder, including nested folders, letter case and `/` or `\` | Unit |
-| File name that exists in two library folders | Classified by full path | Unit |
-| Clip with Edit page keyframes, which the API cannot read | Reported as "cannot tell", never as "no animation" | Live |
-| Disabled clip or disabled video track | Its footage does not count as kept | Live |
-| Backup mix track, which the builder disables | Ignored, and the footage on the video track still counts as kept | Live |
-| Gap of a single frame between two clips of a 60 fps source | Counts as a cut | Live |
-| Clip split without removing anything, 60 and 59.94 fps source | No cut | Live |
-| Project with one timeline | That timeline is read | Live |
-| Project with several timelines, for example after a second build | Refused with their names, never a guess | Unit |
-| Titles, generators, adjustment clips and offline media | No crash, and no footage counted as kept | Live |
-| Source moved, renamed or replaced after the build | Refused or reported by name, never matched to another file | Unit |
-| Timeline of another video, or an empty one | Refused | Unit |
-| Timeline has a different start timecode or frame rate than the build | Same labels | Live |
-| Reading a timeline | Timelines, clips and markers are the same before and after, and the user's current timeline is still open | Live |
-| Several hundred clips | Finishes, and the time is recorded in the findings | Live |
+| Finished video, compared by hand with its raw recordings | Every kept range in `final_cut.json` is right | Manual |
+| Cuts made with the razor and trim tools, in 60 and 59.94 fps projects | Same labels as the cuts the tests make through the API | Manual |
+| Clip with a speed ramp | Source range is right, or a warning says it cannot be read | Manual |
+| Clip with Edit page keyframes, which the API cannot read | Reported as "cannot tell", never as "no animation" | Manual |
+| Adjustment clip over footage | Listed as added, and the footage below still counts once | Manual |
+| Recording that is offline in Resolve while its file still exists | Named in a warning, never missing without a word | Manual |
 
 **Decided**
 
@@ -69,6 +47,11 @@ Every test starts from a timeline with known cuts, makes one known edit and comp
   are several, the diff stops, lists their names and asks the user to delete the extra ones.
 - Any removed gap counts as a cut, however short. The missing last frame that Resolve reports for 59.94 fps
   sources is a reading error and not a gap.
+  Exception: one missing source frame can be overlooked when the clip's rate differs from the timeline's or
+  its speed was changed, because Resolve rounds there.
+  When the speed of a compound clip was changed, up to three missing frames can be overlooked. It is more
+  when the clip inside is sped up too (four at 200%), or when such compound clips are inside each other.
+- Footage that is only visible during a cross dissolve does not count as kept.
 
 ## Milestone 3: reference profiler
 
@@ -133,6 +116,7 @@ Generated videos with known cuts, loudness and overlays give the exact answers.
 | Case | Expected | Type |
 |---|---|---|
 | File name that does not exist, or differs only in letter case or extension | Refused with the exact name, never replaced by a similar file | Unit |
+| Sound effect moved, replaced or deleted | One label with the old and new position, not a removal plus an unrelated addition | Unit |
 | Two effects that overlap | Second one on another track, both complete | Live |
 | Effect that starts exactly when another ends | Same track | Live |
 | Effect longer than the rest of the timeline, or placed past its end | Refused, or shortened as documented | Live |
