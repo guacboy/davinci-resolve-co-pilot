@@ -37,5 +37,5 @@ def make_plan(index: ChunkIndex, padding: float) -> EditPlan:
     ]
     return EditPlan(
         video_id=index.video_id, planner=Planner(name="silence_baseline"),
-        recordings=[item.recording for item in index.recordings], keep=keep,
+        recordings=[item.recording for item in index.recordings], keep=keep, padding=padding,
     )

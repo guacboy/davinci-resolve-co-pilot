@@ -73,3 +73,11 @@ def test_find_events(levels, expected):
     assert len(found) == len(expected)
     # Smoothing spreads an event by up to 150 ms, so allow two 10 ms steps.
     assert np.array(found).ravel() == pytest.approx(np.array(expected).ravel(), abs=0.021)
+
+
+def test_voice_peaks_compare_with_speech_and_not_with_silence():
+    """Short calm lines with long pauses, and one scream. Without the limit every line is a peak."""
+    levels = track((10, QUIET), (2, -30), (10, QUIET), (1, -10), (2, -30), (10, QUIET))
+    assert len(find_events(levels, 9)) == 2
+    assert find_events(levels, 9, -42) == [pytest.approx((21.88, 23.12), abs=0.021)]
+    assert find_events(track((5, QUIET)), 9, -42) == []

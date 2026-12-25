@@ -1,4 +1,4 @@
-"""Sound metrics, profiles and the profile command, with fakes for Demucs and Whisper. Needs the profiler packages."""
+"""Sound metrics, profiles and the profile command, with fakes for Demucs and Whisper."""
 
 import json
 import os
@@ -9,11 +9,8 @@ import sys
 import numpy as np
 import pytest
 import yaml
-from fakes import FakeTranscriber
-
-pytest.importorskip("scenedetect")
-
 from edited_video import write_video
+from fakes import FakeTranscriber
 
 from roughcut import cli
 from roughcut.config import Reference, ReferenceVideo
@@ -22,6 +19,7 @@ from roughcut.media.audio import SAMPLE_RATE
 from roughcut.profiler import separation
 from roughcut.profiler.combine import average, style_distance
 from roughcut.profiler.measure import make_target, profile_creator, profile_video
+from roughcut.profiler.policy import make_policy
 from roughcut.profiler.separation import STEREO_RATE, read_sound
 from roughcut.profiler.sound import find_sound_starts, measure_events, measure_speech
 from roughcut.schemas.chunk_index import Word
@@ -103,6 +101,21 @@ def test_average_uses_weights_and_leaves_out_missing_values():
         (metrics(cuts_per_minute=10.0, pacing=[0.0] * 10, zoom_scale=1.5), 1), (metrics(cuts_per_minute=40.0, pacing=[40.0] * 10), 3),
     ])
     assert (combined.cuts_per_minute, combined.pacing, combined.zoom_scale, combined.speech_share) == (32.5, [30] * 10, 1.5, None)
+
+
+def test_aim_is_a_quarter_of_the_way_to_the_target():
+    target = metrics(cuts_per_minute=20.0, pacing=[8.0] * 10, zoom_scale=None, speech_share=0.5)
+    own = [metrics(cuts_per_minute=value, pacing=[0.0] * 10, zoom_scale=1.5) for value in (8.0, 16.0)]
+    policy = make_policy(target, own)
+    assert (policy.current_videos, policy.current.cuts_per_minute, policy.aim.cuts_per_minute) == (2, 12, 14)
+    assert policy.aim.pacing == [2] * 10
+    # Without a value on one side there is nothing to move from or to.
+    assert (policy.aim.speech_share, policy.aim.zoom_scale) == (0.5, 1.5)
+
+
+def test_aim_without_finished_videos_is_the_target():
+    policy = make_policy(metrics(), [])
+    assert (policy.current, policy.aim) == (None, metrics())
 
 
 def test_style_distance():

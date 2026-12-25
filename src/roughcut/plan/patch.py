@@ -1,0 +1,212 @@
+"""Turn the director's decisions about blocks into kept source ranges."""
+
+from dataclasses import dataclass
+
+from pydantic import Field, ValidationError
+
+from roughcut.intervals import Interval, merge, subtract
+from roughcut.plan.blocks import Block, in_chapter
+from roughcut.planners.silence_baseline import MIN_CUT_SECONDS
+from roughcut.schemas.base import Record
+from roughcut.schemas.chunk_index import Chapter
+from roughcut.schemas.edit_plan import REASON, Edit, Keep, Marker
+
+LONGEST_NAME = 40  # characters of an ID that are repeated in a problem
+TOUCHING = 0.001  # seconds. Ranges this close are one range.
+
+
+class EditRequest(Record):
+    """One entry of a patch, as the director writes it."""
+
+    id: str = Field(description="block ID with its recording, like rec01_seg_0012, or a chapter ID like ch03 for all of it")
+    to: str | None = Field(None, description="last block ID, to cover everything from id to here")
+    action: str = Field(description="cut, keep, trim, or draft to undo an earlier edit", pattern="^(cut|keep|trim|draft)$")
+    reason: str = Field("", description="short code such as dead_air, off_topic, repeated, joke, story", pattern=f"{REASON}|^$")
+    text: str | None = Field(None, description="trim only: the words of the sentence that stay, copied exactly")
+    start: float = Field(0.0, ge=0, description="trim only: seconds to remove at the start")
+    end: float = Field(0.0, ge=0, description="trim only: seconds to remove at the end")
+
+
+class MarkerRequest(Record):
+    id: str = Field(description="block ID, like rec01_seg_0012")
+    kind: str = Field(description="meme, question, zoom, music or other", pattern="^(meme|question|zoom|music|other)$")
+    note: str = Field(description="one line", min_length=1, max_length=200)
+
+
+@dataclass(frozen=True)
+class Footage:
+    """All blocks of a video in order, and what a kept sentence never brings back."""
+
+    blocks: dict[str, Block]
+    chapters: dict[str, Chapter]
+    dead_air: dict[str, list[Interval]]  # by recording
+    padding: float
+
+
+def read_edits(entries: list[dict], footage: Footage) -> tuple[dict[str, Edit | None], list[str]]:
+    """Return the edits by block ID and one problem per entry that cannot be used. None means back to the draft."""
+    edits: dict[str, Edit | None] = {}
+    problems = []
+    for number, entry in enumerate(entries):
+        try:
+            request = EditRequest.model_validate(entry)
+            edits |= _expand(request, footage)
+        except ValueError as error:
+            problems.append(f"{_name(entry, 'edits', number)}: {_explain(error)}")
+    return edits, problems
+
+
+def read_markers(entries: list[dict], footage: Footage) -> tuple[list[MarkerRequest], list[str]]:
+    markers, problems = [], []
+    for number, entry in enumerate(entries):
+        try:
+            request = MarkerRequest.model_validate(entry)
+            _find(request.id, footage)
+            markers.append(request)
+        except ValueError as error:
+            problems.append(f"{_name(entry, 'markers', number)}: {_explain(error)}")
+    return markers, problems
+
+
+def apply_edits(draft: list[Keep], edits: list[Edit], footage: Footage) -> list[Keep]:
+    """The draft plus everything kept, minus everything cut. The order of the edits makes no difference."""
+    added: dict[str, list[tuple[Interval, str]]] = {}
+    removed: dict[str, list[Interval]] = {}
+    for edit in edits:
+        block = footage.blocks[edit.id]
+        whole = (block.start, block.end)
+        if edit.action != "cut":
+            # Keeping a sentence does not bring back the silence around it. Keeping a gap brings back all of it.
+            parts = [whole] if block.is_gap else subtract([whole], footage.dead_air[block.recording])
+            added.setdefault(block.recording, []).extend((part, edit.reason) for part in parts)
+        cuts = [whole] if edit.action == "cut" else _trimmed(block, edit, footage.padding) if edit.action == "trim" else []
+        removed.setdefault(block.recording, []).extend(cuts)
+
+    keep = []
+    for recording in footage.dead_air:
+        middles = [(word.start + word.end) / 2 for block in footage.blocks.values() if block.recording == recording for word in block.words]
+        drafted = [((item.start, item.end), item.reason) for item in draft if item.recording == recording]
+        sources = drafted + added.get(recording, [])
+        joined = merge((span for span, _ in sources), gap=TOUCHING)
+        for start, end in subtract(joined, removed.get(recording, [])):
+            is_wanted = (start, end) in joined or any(start <= middle <= end for middle in middles)
+            if end - start < MIN_CUT_SECONDS and not is_wanted:
+                continue  # a flash of footage without a word between two cuts
+            reason = next(reason for (left, right), reason in sources if left < end and right > start)
+            keep.append(Keep(recording=recording, start=round(start, 6), end=round(end, 6), reason=reason))
+    return keep
+
+
+def place_marker(name: str, kind: str, note: str, keep: list[Keep], footage: Footage) -> Marker:
+    """Put the marker on the first kept moment of its block. The validator reports it when there is none."""
+    block = footage.blocks[name]
+    kept = (
+        max(item.start, block.anchor) for item in keep
+        if item.recording == block.recording and min(item.end, block.end) - max(item.start, block.anchor) > TOUCHING
+    )
+    return Marker(id=name, kind=kind, note=note, recording=block.recording, at=round(next(kept, block.anchor), 6))
+
+
+def _expand(request: EditRequest, footage: Footage) -> dict[str, Edit | None]:
+    if request.id in footage.chapters:
+        if request.to:
+            raise ValueError("a chapter cannot be combined with to")
+        chosen = [block for block in footage.blocks.values() if in_chapter(block, footage.chapters[request.id])]
+    elif request.to:
+        first, last = _find(request.id, footage), _find(request.to, footage)
+        names = list(footage.blocks)
+        start, stop = names.index(first.id), names.index(last.id)
+        if first.recording != last.recording or stop < start:
+            raise ValueError(f"{request.to[:LONGEST_NAME]} does not come after it in the same recording")
+        chosen = [footage.blocks[name] for name in names[start:stop + 1]]
+    else:
+        chosen = [_find(request.id, footage)]
+
+    if request.action != "trim" and (request.text is not None or request.start or request.end):
+        raise ValueError("text, start and end only work with trim")
+    if request.action == "draft":
+        return {block.id: None for block in chosen}
+    if not request.reason:
+        raise ValueError("reason is missing")
+    is_range = bool(request.to) or request.id in footage.chapters
+    if request.action == "trim":
+        if is_range:
+            raise ValueError("trim works on one block at a time")
+        edit = Edit(**request.model_dump(exclude={"to"}))
+        _trimmed(chosen[0], edit, footage.padding)  # refuses what cannot be trimmed
+        return {edit.id: edit}
+    # Keeping a whole part is about what is said in it. Its gaps go back to the draft, which kept the loud ones.
+    return {
+        block.id: None if is_range and block.is_gap and request.action == "keep"
+        else Edit(id=block.id, action=request.action, reason=request.reason)
+        for block in chosen
+    }
+
+
+def _find(name: str, footage: Footage) -> Block:
+    if name in footage.blocks:
+        return footage.blocks[name]
+    if name.startswith(("seg_", "gap_")):
+        raise ValueError(f"add the recording to {name[:LONGEST_NAME]}, like rec01_{name[:LONGEST_NAME]}")
+    raise ValueError(f"{name[:LONGEST_NAME]} does not exist")
+
+
+def _trimmed(block: Block, edit: Edit, padding: float) -> list[Interval]:
+    """The parts of a block that a trim removes. Cuts inside a sentence fall between two words."""
+    if (edit.text is None) == (not edit.start and not edit.end):
+        raise ValueError("trim needs either text, or start and end")
+    if block.is_gap:
+        if edit.text is not None:
+            raise ValueError("a gap has no words, use start and end")
+        if edit.start + edit.end >= block.end - block.start:
+            raise ValueError(f"the gap is only {block.end - block.start:.1f} s long")
+        return [(block.start, block.start + edit.start), (block.end - edit.end, block.end)]
+
+    words = block.words
+    if edit.text is not None:
+        first, last = _find_words(edit.text, [word.text for word in words])
+    else:
+        # A word stays when its middle does.
+        begin, finish = words[0].start + edit.start, words[-1].end - edit.end
+        staying = [number for number, word in enumerate(words) if begin <= (word.start + word.end) / 2 <= finish]
+        if not staying:
+            raise ValueError(f"the sentence is only {words[-1].end - words[0].start:.1f} s long, so nothing would stay")
+        first, last = staying[0], staying[-1]
+    if (first, last) == (0, len(words) - 1):
+        raise ValueError("this trim removes no words")
+    parts = []
+    if first:
+        before, word = words[first - 1], words[first]
+        parts.append((block.start, word.start - min(padding, max(word.start - before.end, 0.0) / 2)))
+    if last < len(words) - 1:
+        word, after = words[last], words[last + 1]
+        parts.append((word.end + min(padding, max(after.start - word.end, 0.0) / 2), block.end))
+    return parts
+
+
+def _find_words(text: str, words: list[str]) -> tuple[int, int]:
+    # Punctuation can be a word of its own, so positions refer to the words with letters or digits.
+    wanted = [plain for plain in map(_plain, text.split()) if plain]
+    numbers = [number for number, word in enumerate(words) if _plain(word)]
+    spoken = [_plain(words[number]) for number in numbers]
+    if not wanted:
+        raise ValueError("text is empty")
+    places = [start for start in range(len(spoken) - len(wanted) + 1) if spoken[start:start + len(wanted)] == wanted]
+    if len(places) != 1:
+        raise ValueError(f"text is {'not in the sentence' if not places else 'in the sentence more than once'}")
+    return numbers[places[0]], numbers[places[0] + len(wanted) - 1]
+
+
+def _plain(word: str) -> str:
+    """Only letters and digits, because directors write other quotes and dashes than the transcript."""
+    return "".join(filter(str.isalnum, word.lower()))
+
+
+def _name(entry: object, group: str, number: int) -> str:
+    return str(entry["id"])[:LONGEST_NAME] if isinstance(entry, dict) and entry.get("id") else f"{group}[{number}]"
+
+
+def _explain(error: ValueError) -> str:
+    if not isinstance(error, ValidationError):
+        return str(error)
+    return "; ".join(f"{'.'.join(map(str, item['loc'])) or 'entry'}: {item['msg']}" for item in error.errors())

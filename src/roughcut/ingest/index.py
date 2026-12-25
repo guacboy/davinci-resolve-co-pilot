@@ -8,6 +8,7 @@ import numpy as np
 from roughcut.config import DeadAir
 from roughcut.errors import PlanError
 from roughcut.ingest.loudness import find_events, find_silences, measure_levels
+from roughcut.ingest.scenes import find_scene_changes
 from roughcut.ingest.segments import make_segments
 from roughcut.ingest.transcribe import Transcriber
 from roughcut.intervals import Interval, subtract
@@ -25,13 +26,14 @@ def index_recording(recording: Recording, settings: DeadAir, transcriber: Transc
     mic_levels = measure_levels(mic, recording.duration)
     game_events = find_events(measure_levels(game, recording.duration), settings.game_event_db)
     quiet = find_silences(mic_levels, settings.mic_silence_db)
-    words = _cached_words(recording, mic, quiet, transcriber, workspace / "transcripts")
+    words = _cached_words(recording, mic, quiet, transcriber, Transcript.path(workspace, recording))
     return RecordingIndex(
         recording=recording,
         mic_silences=_without_speech(quiet, words, settings.min_silence_seconds),
-        voice_peaks=find_events(mic_levels, settings.game_event_db),
+        voice_peaks=find_events(mic_levels, settings.game_event_db, settings.mic_silence_db),
         game_events=game_events,
         segments=make_segments(words, recording.id),
+        scene_changes=find_scene_changes(recording),
     )
 
 
@@ -47,10 +49,9 @@ def _word_range(word: Word) -> Interval:
 
 
 def _cached_words(
-    recording: Recording, mic: np.ndarray, quiet: list[Interval], transcriber: Transcriber, folder: Path,
+    recording: Recording, mic: np.ndarray, quiet: list[Interval], transcriber: Transcriber, path: Path,
 ) -> list[Word]:
     """Speech recognition is the slow step, so its result is reused until the file or the model changes."""
-    path = folder / f"{recording.path.name}.json"
     current = {
         "file_size": recording.file_size, "modified_ns": recording.modified_ns,
         "model": transcriber.model_name, "language": transcriber.language,

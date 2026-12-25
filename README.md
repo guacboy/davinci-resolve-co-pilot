@@ -2,8 +2,8 @@
 
 A local-first tool that turns raw OBS recordings into a rough cut in DaVinci Resolve Studio.
 
-**Status:** The dead air cutter (milestone 1), the reader for finished edits (milestone 2) and the reference
-profiler (milestone 3) are built and checked on generated clips. None of them has been tried on real footage
+**Status:** The dead air cutter (milestone 1), the reader for finished edits (milestone 2), the reference
+profiler (milestone 3) and the Claude Desktop connection (milestone 4a) are built and checked on generated clips. None of them has been tried on real footage
 yet, so expect to tune the settings.
 
 - [Design](docs/design.md)
@@ -67,6 +67,41 @@ project may hold only the finished timeline, so delete the others first. Nothing
 If too much or too little is cut, change `dead_air` in `config.yaml` and run `cut` again. Speech is
 only transcribed once per recording, so repeat runs are faster.
 
+## Let Claude direct the rough cut
+
+Claude Desktop can review the draft, cut or keep single sentences, leave markers with ideas, and build the timeline.
+It works through a small server on your computer and needs no API key. What Claude reads goes through your normal
+Claude subscription: transcripts, chapter summaries and measurements. Video and audio stay on your computer.
+
+**Optional: chapter summaries.** Download the CUDA build of [llama.cpp](https://github.com/ggml-org/llama.cpp/releases)
+(tested with b13712: the `llama` and `cudart` zip files for `win-cuda-13.5-x64`) and `gemma-4-E4B-it-Q4_0.gguf` from
+[Hugging Face](https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF). Unpack both zip files into `local_ai/llama.cpp/`, put
+the model into `local_ai/models/`. The paths in `config.example.yaml` already match. Without the model, remove `summarizer`. The model uses about 4 GB of
+graphics memory while it runs. Git ignores `local_ai/`.
+
+**Connect Claude Desktop.** In Settings > Developer > Edit Config, add this with your own paths and restart the app:
+
+```json
+{
+  "mcpServers": {
+    "roughcut": {
+      "command": "C:/path/to/davinci-resolve-co-pilot/.venv/Scripts/python.exe",
+      "args": ["-m", "roughcut.mcp_server", "--config", "C:/path/to/davinci-resolve-co-pilot/config.yaml"]
+    }
+  }
+}
+```
+
+**For each video:**
+
+1. Run `roughcut ingest projects/my-video.yaml`.
+2. Open the Resolve project of the video.
+3. Start a new chat, choose the model, and turn off other connectors that can edit Resolve.
+4. Write, for example: "Direct the video my-video. It should be about 20 minutes long."
+
+Every change is saved as a new plan version in `workspace/<video_id>/plans/`. To start over from the plain draft, run
+`roughcut plan`. `director_log.jsonl` shows how much text each step used.
+
 ## Measure the style of other creators
 
 `roughcut profile` measures finished videos: cuts, shot lengths, zooms, pauses, speaking speed and sound
@@ -84,7 +119,8 @@ roughcut profile
 roughcut profile projects/my-video.yaml
 ```
 
-The first command writes a profile per creator and `target_profile.json` to `workspace/references/`. The
+The first command writes a profile per creator, `target_profile.json` and `style_policy.json`, which holds the aims for
+your next video, to `workspace/references/`. The
 second also measures the finished video in `final_video_dir` and writes `style_comparison.json` to the
 workspace of that video. Each video is measured once, and the first run downloads the separation model.
 
@@ -119,7 +155,6 @@ python -m pytest tests/unit/test_pre_push.py
 
 `tests/unit/` needs git, ffmpeg and ffprobe on PATH. It does not need Resolve, a GPU, the network, the speech
 model or real footage. Test clips and repositories are created in a temporary folder.
-Tests of the reference profiler need its extra packages and are skipped without them.
 
 `tests/resolve/` builds and edits timelines in the running Resolve and is skipped by default. Open Resolve without a
 project, then:

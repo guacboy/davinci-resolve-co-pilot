@@ -9,18 +9,17 @@ description = "Local-first rough-cut co-pilot for DaVinci Resolve Studio"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "faster-whisper>=1.2,<2",
+    "mcp>=2.4,<3",
     "numpy>=2,<3",
     "pydantic>=2.14,<3",
     "pyyaml>=6,<7",
+    "scenedetect>=0.7,<0.8",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=9,<10"]
 # Only for the profile command. Install torch for your GPU first, see README.md
-profiler = [
-    "demucs>=4.1,<5",
-    "scenedetect>=0.7,<0.8",
-]
+profiler = ["demucs>=4.1,<5"]
 
 [project.scripts]
 roughcut = "roughcut.cli:main"

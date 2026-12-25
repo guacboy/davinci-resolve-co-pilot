@@ -17,6 +17,10 @@ class PlanError(RoughcutError):
     """An edit plan or chunk index is missing or invalid."""
 
 
+class SummaryError(RoughcutError):
+    """The local model cannot write chapter summaries."""
+
+
 class ResolveUnavailable(RoughcutError):
     """Resolve is not running or refuses scripting."""
 
