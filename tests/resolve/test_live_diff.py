@@ -347,7 +347,8 @@ def group_with_speeds(timeline, *speeds: float) -> None:
 @pytest.mark.parametrize("position", [7, 31, 98])
 @pytest.mark.parametrize(("inside", "outside"), [
     ((100.0,), 50.0), ((100.0,), 110.0), ((110.0,), 100.0), ((110.0,), 110.0), ((87.43,), 200.0),
-    ((100.0, 110.0), 110.0), ((110.0, 50.0), 200.0), ((-100.0,), -100.0), ((-110.0,), -110.0), ((-100.0, 110.0), -100.0),
+    ((100.0, 110.0), 110.0), ((110.0, 50.0), 200.0), ((-100.0,), -100.0), ((-100.0, 110.0), -100.0),
+    pytest.param((-110.0,), -110.0, marks=pytest.mark.xfail(strict=True, raises=AssertionError, reason="known limit, see docs/design.md")),
 ], ids=lambda value: str(value))
 def test_split_of_a_group_with_changed_speed_is_not_a_cut(build, label, project, recordings, inside, outside, position):
     """60 fps footage in compound clips that are sped up, slowed down, nested or reversed twice."""

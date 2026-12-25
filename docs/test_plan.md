@@ -53,23 +53,16 @@ The other cases are covered by `tests/unit/` and `tests/resolve/test_live_diff.p
   when the clip inside is sped up too (four at 200%), or when such compound clips are inside each other.
 - Footage that is only visible during a cross dissolve does not count as kept.
 
-## Milestone 3: reference profiler
+## Milestone 3: checks that need a person
 
-Generated videos with known cuts, loudness and overlays give the exact answers.
+The other cases are covered by `tests/unit/test_profiler.py` and `tests/unit/test_profiler_picture.py`. They use
+generated videos and replace Demucs and Whisper with fakes.
 
 | Case | Expected | Type |
 |---|---|---|
-| Hard cuts at known frames, including the first and last second | Every cut found within one frame | Unit |
-| Video without cuts | Zero cuts, and averages do not divide by zero | Unit |
-| Flash, fast motion, or fade to black | Not counted as several cuts | Unit |
-| Two cuts a few frames apart | Both counted, or the minimum distance is documented | Unit |
-| 24, 30, 59.94 and 60 fps copies of one video | Same metrics in seconds | Unit |
-| Variable frame rate download | Times follow timestamps, not frame numbers | Unit |
-| No audio, mono, or silent audio | Audio metrics are missing, not zero | Unit |
-| Video shorter than one measuring window, or a damaged file | Skipped with its name, the other videos continue | Unit |
-| The same video twice under two names | Counted once, or reported | Unit |
-| One very long video among short ones | Does not decide the profile alone | Unit |
 | Metrics compared with a manual count on your own videos | The error of each metric is written down | Manual |
+| Reference video with a webcam, a facecam-only intro and a game with fast camera movement | Cuts and game scene changes are told apart | Manual |
+| Speech, music and sound effects of a real video, separated by Demucs | Pauses and sound events match what you hear | Manual |
 
 ## Milestone 4a: MCP server and director
 

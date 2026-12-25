@@ -2,8 +2,9 @@
 
 A local-first tool that turns raw OBS recordings into a rough cut in DaVinci Resolve Studio.
 
-**Status:** The dead air cutter (milestone 1) and the reader for finished edits (milestone 2) are built and
-checked on generated clips. Neither has been tried on real footage yet, so expect to tune the silence settings.
+**Status:** The dead air cutter (milestone 1), the reader for finished edits (milestone 2) and the reference
+profiler (milestone 3) are built and checked on generated clips. None of them has been tried on real footage
+yet, so expect to tune the settings.
 
 - [Design](docs/design.md)
 - [Resolve API findings](docs/m0_findings.md)
@@ -66,6 +67,34 @@ project may hold only the finished timeline, so delete the others first. Nothing
 If too much or too little is cut, change `dead_air` in `config.yaml` and run `cut` again. Speech is
 only transcribed once per recording, so repeat runs are faster.
 
+## Measure the style of other creators
+
+`roughcut profile` measures finished videos: cuts, shot lengths, zooms, pauses, speaking speed and sound
+effects. It needs extra packages of about 3 GB. Install the GPU version of torch first:
+
+```bash
+pip install "torch>=2.14,<2.15" --index-url https://download.pytorch.org/whl/cu130
+pip install -e ".[profiler]"
+```
+
+List the creators under `references` in `config.yaml`, as shown in `config.example.yaml`. Then run:
+
+```bash
+roughcut profile
+roughcut profile projects/my-video.yaml
+```
+
+The first command writes a profile per creator and `target_profile.json` to `workspace/references/`. The
+second also measures the finished video in `final_video_dir` and writes `style_comparison.json` to the
+workspace of that video. Each video is measured once, and the first run downloads the separation model.
+
+Videos are only read, never copied or changed. The profiles hold numbers and file names.
+
+- Scene changes inside a game are told apart from cuts by the webcam. In videos without a webcam, they count as cuts.
+- Cross dissolves are not found. A cut that also starts or ends a zoom counts as a zoom.
+- The time until the hook cannot be measured. Enter it as `hook_seconds` if you want it in the profile.
+- "Sound events" include loud game sounds, because they cannot be told apart from sound effects.
+
 ## Run the Resolve spike
 
 Open Resolve with no project loaded, then:
@@ -90,6 +119,7 @@ python -m pytest tests/unit/test_pre_push.py
 
 `tests/unit/` needs git, ffmpeg and ffprobe on PATH. It does not need Resolve, a GPU, the network, the speech
 model or real footage. Test clips and repositories are created in a temporary folder.
+Tests of the reference profiler need its extra packages and are skipped without them.
 
 `tests/resolve/` builds and edits timelines in the running Resolve and is skipped by default. Open Resolve without a
 project, then:

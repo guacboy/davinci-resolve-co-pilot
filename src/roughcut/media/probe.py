@@ -17,7 +17,7 @@ MISREAD_RATES = (Fraction(60), Fraction(24000, 1001))
 
 
 def probe_recording(path: Path, recording_id: str) -> Recording:
-    streams = _ffprobe(path)
+    streams = read_streams(path)
     video = [stream for stream in streams if stream["codec_type"] == "video"]
     audio = [stream for stream in streams if stream["codec_type"] == "audio"]
     if len(video) != 1:
@@ -34,7 +34,7 @@ def probe_recording(path: Path, recording_id: str) -> Recording:
             f"Use the original .mkv if you have it, or repair this file. {_remux_hint(path)}"
         )
     # The container can run longer than the video track, and a cut past the last frame breaks the timeline.
-    frame_count = floor(float(_video_seconds(path, video[0]) * rate) + FRAME_TOLERANCE)
+    frame_count = floor(float(video_seconds(path, video[0]) * rate) + FRAME_TOLERANCE)
     if frame_count < 1:
         raise RecordingError(f"{path.name}: the video track is empty")
     file = path.stat()
@@ -67,7 +67,7 @@ def layout_warnings(recordings: list[Recording]) -> list[str]:
     return warnings
 
 
-def _ffprobe(path: Path) -> list[dict]:
+def read_streams(path: Path) -> list[dict]:
     command = ["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(path)]
     result = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace")
     if result.returncode:
@@ -75,7 +75,7 @@ def _ffprobe(path: Path) -> list[dict]:
     return json.loads(result.stdout)["streams"]
 
 
-def _video_seconds(path: Path, stream: dict) -> Fraction:
+def video_seconds(path: Path, stream: dict) -> Fraction:
     if "duration" in stream:
         # Resolve counts frames from the start of the file, also when the video starts later.
         return Fraction(stream["duration"]) + max(Fraction(stream.get("start_time", 0)), Fraction(0))

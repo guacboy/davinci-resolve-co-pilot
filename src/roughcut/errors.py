@@ -25,5 +25,9 @@ class DiffError(RoughcutError):
     """The finished timeline cannot be turned into labels."""
 
 
+class ProfileError(RoughcutError):
+    """A finished video cannot be measured."""
+
+
 class BuildError(RoughcutError):
     """Resolve did not build the timeline as planned."""
