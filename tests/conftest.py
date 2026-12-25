@@ -38,3 +38,52 @@ def git(tmp_path_factory):
         )
 
     return run
+
+
+@pytest.fixture(scope="session")
+def make_obs_file():
+    """Write a small recording: video plus three stereo tracks (mix, mic, game).
+
+    mic and game are ffmpeg expressions of t. Uncompressed audio keeps loud and quiet edges exact.
+    """
+    def make(
+        path: Path, *, seconds: float = 2, rate: str = "60", mic: str = "0", game: str = "0", tracks: int = 3,
+        videos: int = 1, size: str = "64x64", video_filter: str = "null", audio_seconds: float | None = None,
+        output: tuple[str, ...] = (),
+    ) -> Path:
+        inputs, maps = [], []
+        for _ in range(videos):
+            inputs += ["-f", "lavfi", "-i", f"color=gray:s={size}:r={rate}:d={seconds},{video_filter}"]
+        for sound in (f"({mic})+({game})", mic, game, "0")[:tracks]:
+            inputs += ["-f", "lavfi", "-i", f"aevalsrc='{sound}|{sound}':s=48000:d={audio_seconds or seconds}"]
+        for index in range(videos + tracks):
+            maps += ["-map", str(index)]
+        codec = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-fps_mode", "passthrough"]
+        audio = ["-c:a", "aac" if path.suffix.lower() == ".mp4" else "pcm_s16le"]
+        subprocess.run(["ffmpeg", "-v", "error", "-y", *inputs, *maps, *codec, *audio, *output, str(path)], check=True)
+        return path
+
+    return make
+
+
+@pytest.fixture(scope="session")
+def remux_to_mp4():
+    """Copy the video of an .mkv into an .mp4, which keeps its frame times rounded to 1 ms."""
+    def remux(source: Path) -> Path:
+        target = source.with_suffix(".mp4")
+        command = ["ffmpeg", "-v", "error", "-i", str(source), "-map", "0", "-c:v", "copy", "-c:a", "aac", str(target)]
+        subprocess.run(command, check=True)
+        return target
+
+    return remux
+
+
+@pytest.fixture(scope="session")
+def run_suggested_repair():
+    """Run the ffmpeg command from an error message, exactly as a user would paste it."""
+    def run(message: str) -> Path:
+        command = message[message.index("ffmpeg -i"):]
+        subprocess.run(command, check=True, capture_output=True, stdin=subprocess.DEVNULL)
+        return Path(command.split('"')[-2])
+
+    return run

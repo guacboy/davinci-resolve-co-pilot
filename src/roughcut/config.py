@@ -1,0 +1,158 @@
+"""Load config.yaml (shared settings) and projects/<video_id>.yaml (settings for one video)."""
+
+import os
+import unicodedata
+from pathlib import Path, PureWindowsPath
+from typing import Annotated, TypeVar
+
+import yaml
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, ValidationInfo
+
+from roughcut.errors import ConfigError
+
+FORBIDDEN_IN_NAMES = '<>:"/\\|?*'
+NO_BREAK_SPACE = "\xa0"
+
+
+class _Loader(yaml.SafeLoader):
+    """YAML keeps the last of two equal keys without a word, so repeated keys are refused here."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict:
+        seen = set()
+        for key, _ in node.value:
+            if not isinstance(key, yaml.ScalarNode):
+                continue
+            if key.value in seen:
+                raise yaml.MarkedYAMLError(problem=f"{key.value} is set more than once", problem_mark=key.start_mark)
+            seen.add(key.value)
+        return super().construct_mapping(node, deep)
+
+
+def _is_invisible(character: str) -> bool:
+    """In double quotes, YAML turns \\n, \\P, \\N, \\L and \\_ into characters like these."""
+    return character == NO_BREAK_SPACE or unicodedata.category(character) in ("Cc", "Zl", "Zp")
+
+
+def _readable_path(value: object, info: ValidationInfo) -> Path:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("needs a folder path in quotes")
+    drive = PureWindowsPath(value.strip())
+    if any(map(_is_invisible, value)) or (drive.drive and not drive.root):
+        raise ValueError("is damaged by its backslashes, use forward slashes")
+    # Relative paths count from the settings file, so the working directory does not matter.
+    return Path(os.path.abspath(info.context["base_dir"] / value.strip()))
+
+
+def _folder_name(value: str) -> str:
+    if not value.strip() or value != value.strip() or value.endswith("."):
+        raise ValueError("cannot be empty, start or end with a space, or end with a dot")
+    if any(character in FORBIDDEN_IN_NAMES or ord(character) < 32 for character in value):
+        raise ValueError(f"is used as a folder name and cannot contain any of {FORBIDDEN_IN_NAMES}")
+    if PureWindowsPath(value).is_reserved():
+        raise ValueError("is a device name in Windows and cannot be a folder")
+    return value
+
+
+def _none_if_empty(value: object) -> object:
+    return None if value == "" else value
+
+
+Folder = Annotated[Path, BeforeValidator(_readable_path)]
+OptionalFolder = Annotated[Folder | None, BeforeValidator(_none_if_empty)]
+
+
+class Settings(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
+
+
+class Library(Settings):
+    sfx_dir: Folder
+    music_dir: Folder
+    png_dir: Folder
+    green_screen_dir: Folder
+
+
+class DeadAir(Settings):
+    mic_silence_db: float = Field(-42.0, ge=-90, le=0)
+    min_silence_seconds: float = Field(0.7, ge=0.2, le=30)
+    game_event_db: float = Field(9.0, gt=0, le=60)
+    padding_ms: int = Field(150, ge=100, le=200)
+
+
+class Transcription(Settings):
+    model: str = "large-v3-turbo"
+    language: str = "en"
+
+
+class Config(Settings):
+    library: Library
+    workspace_dir: Folder
+    dead_air: DeadAir = DeadAir()
+    transcription: Transcription = Transcription()
+
+
+class Project(Settings):
+    video_id: Annotated[str, AfterValidator(_folder_name)]
+    resolve_project_name: str = Field(min_length=1)
+    raw_footage_dir: Folder
+    voiceover_dir: OptionalFolder = None
+    final_video_dir: OptionalFolder = None
+    recording_order: list[str] = []
+
+
+SettingsType = TypeVar("SettingsType", bound=Settings)
+
+
+def load_config(path: Path | str) -> Config:
+    config = _load(Path(path), Config)
+    _reject_shared_folders(_config_folders(config))
+    return config
+
+
+def load_project(path: Path | str) -> Project:
+    project = _load(Path(path), Project)
+    _reject_shared_folders(_project_folders(project))
+    return project
+
+
+def check_folders(config: Config, project: Project) -> None:
+    """Reject one folder with two roles across both files. Nested folders are fine."""
+    _reject_shared_folders(_config_folders(config) | _project_folders(project))
+
+
+def _config_folders(config: Config) -> dict[str, Path]:
+    folders = {f"library.{name}": folder for name, folder in config.library}
+    return folders | {"workspace_dir": config.workspace_dir}
+
+
+def _project_folders(project: Project) -> dict[str, Path | None]:
+    return {name: getattr(project, name) for name in ("raw_footage_dir", "voiceover_dir", "final_video_dir")}
+
+
+def _reject_shared_folders(folders: dict[str, Path | None]) -> None:
+    seen: dict[str, str] = {}
+    for key, folder in folders.items():
+        if folder is None:
+            continue
+        other = seen.setdefault(os.path.normcase(folder), key)
+        if other != key:
+            raise ConfigError(f"{other} and {key} point to the same folder: {folder}")
+
+
+def _load(path: Path, model: type[SettingsType]) -> SettingsType:
+    try:
+        values = yaml.load(path.read_text(encoding="utf-8-sig"), Loader=_Loader)
+    except OSError as error:
+        raise ConfigError(f"{path}: cannot be read ({error.strerror})") from error
+    except UnicodeDecodeError as error:
+        raise ConfigError(f"{path}: is not saved as UTF-8") from error
+    except yaml.YAMLError as error:
+        hint = " Use forward slashes in paths." if "escape" in str(error) else ""
+        raise ConfigError(f"{path}: is not valid YAML.{hint}\n{error}") from error
+    if not isinstance(values, dict):
+        raise ConfigError(f"{path}: has no settings")
+    try:
+        return model.model_validate(values, context={"base_dir": path.absolute().parent})
+    except ValidationError as error:
+        problems = (f"{'.'.join(map(str, item['loc']))}: {item['msg']}" for item in error.errors())
+        raise ConfigError(f"{path}:\n  " + "\n  ".join(problems)) from error

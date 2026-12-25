@@ -1,0 +1,25 @@
+"""Errors that end a command with a message instead of a traceback."""
+
+
+class RoughcutError(Exception):
+    """Base for every problem the user can fix."""
+
+
+class ConfigError(RoughcutError):
+    """A settings file is missing, malformed or contradictory."""
+
+
+class RecordingError(RoughcutError):
+    """The recordings of a video cannot be used."""
+
+
+class PlanError(RoughcutError):
+    """An edit plan or chunk index is missing or invalid."""
+
+
+class ResolveUnavailable(RoughcutError):
+    """Resolve is not running or refuses scripting."""
+
+
+class BuildError(RoughcutError):
+    """Resolve did not build the timeline as planned."""
