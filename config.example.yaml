@@ -1,0 +1,11 @@
+# Shared settings. Copy to config.yaml and fill in your own paths.
+# Forward slashes work on Windows and need no escaping.
+# Library folders are read in place: nothing is copied, moved or modified.
+
+library:
+  sfx_dir: "D:/YouTube/SFX"
+  music_dir: "D:/YouTube/Music"
+  png_dir: "D:/YouTube/PNG"
+  green_screen_dir: "D:/YouTube/Green Screen"
+
+workspace_dir: "./workspace"

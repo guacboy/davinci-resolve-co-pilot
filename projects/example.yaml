@@ -1,0 +1,11 @@
+# Settings for one video. Copy to projects/<video_id>.yaml for every new video.
+
+video_id: "example-video"
+resolve_project_name: "Example Video"
+
+raw_footage_dir: "D:/YouTube/Raw Footage/Example Video"
+voiceover_dir: "D:/YouTube/Voiceover/Example Video"
+final_video_dir: "D:/YouTube/Final Videos/Example Video"
+
+# Optional. File names in playback order. Leave empty to sort by OBS timestamp.
+recording_order: []

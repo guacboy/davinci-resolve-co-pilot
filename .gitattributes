@@ -1,0 +1,2 @@
+# The hook runs in Bash and breaks with Windows line endings.
+scripts/hooks/* text eol=lf
