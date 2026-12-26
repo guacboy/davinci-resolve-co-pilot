@@ -99,6 +99,13 @@ class LocalPlanner(ModelFiles):
     adapter: OptionalFolder = None  # what training on the user's edits added, also a .gguf file
 
 
+class Trainer(Settings):
+    """What training needs. The planner has to use the same model as a .gguf file."""
+
+    model: Folder  # a folder with the original model from Hugging Face
+    converter: Folder  # convert_lora_to_gguf.py from the source code of llama.cpp
+
+
 class ReferenceVideo(Settings):
     weight: float = Field(1.0, gt=0)
     hook_seconds: float | None = Field(None, ge=0)
@@ -120,6 +127,7 @@ class Config(Settings):
     transcription: Transcription = Transcription()
     summarizer: Summarizer | None = None  # without it, chapters show their first words
     local_planner: LocalPlanner | None = None
+    trainer: Trainer | None = None
     references: list[Reference] = []
 
     @field_validator("references")

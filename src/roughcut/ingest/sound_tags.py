@@ -62,6 +62,7 @@ class Listener:
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         # Without this, transformers looks online for another file format of the model on every start.
         os.environ["DISABLE_SAFETENSORS_CONVERSION"] = "1"
+        os.environ["USE_HUB_KERNELS"] = "0"  # never fetch code from other people
         self.model = ClapModel.from_pretrained(MODEL, revision=REVISION, use_safetensors=False, **options).eval().to(self.device)
         self.processor = ClapProcessor.from_pretrained(MODEL, revision=REVISION, **options)
 

@@ -2,6 +2,7 @@
 
 import json
 import shutil
+from dataclasses import replace
 
 import pytest
 from finished import finish
@@ -9,7 +10,7 @@ from talk import say
 from test_director import LINES, Desk
 
 from roughcut import cli
-from roughcut.planners.task import video_parts
+from roughcut.planners.task import Part, answer_schema, video_parts
 from roughcut.training.labels import right_answer
 from roughcut.training.split import held_out
 
@@ -64,6 +65,25 @@ def test_sounds(desk, sounds, expected):
 
 def test_sound_over_fast_footage_is_measured_in_the_recording(desk):
     assert answer_for(desk, finish(desk, *ALL, sounds=[("boom.wav", 1.15)], speed=200.0)) == ([], [(2, 0.5, "boom.wav")], [])
+
+
+@pytest.mark.parametrize(("after", "expected"), [(0.0, [0.0]), (29.96, [30.0]), (30.0, [30.0]), (30.04, [30.0]), (30.1, []), (45.0, [])])
+def test_latest_moment_of_a_sound(desk, after, expected):
+    """The model can only answer up to 30 s, so a later sound must not be taught."""
+    desk.ingest((say(" ".join(["word"] * 150), 1, length=0.4), 100))
+    final = finish(desk, (0, 100), sounds=[("boom.wav", 0.85 + after)])
+    video = desk.video
+    index = video.load_index()
+    draft, library = video.draft(index), video.sfx_library().sounds
+    footage = video.footage(index)
+    [chapter] = index.chapters
+    blocks = tuple(footage.blocks.values())
+    whole = replace(blocks[0], end=blocks[-1].end, words=tuple(word for block in blocks for word in block.words))
+    part = Part(chapter.id, (whole,), "")
+    found = right_answer(part, draft, final, library)
+    assert [sound.seconds for sound in found.sfx] == expected
+    allowed = answer_schema(part, library)["properties"]["sfx"]["items"]["properties"]["seconds"]["enum"]
+    assert set(expected) <= set(allowed) and (allowed[0], allowed[-1], len(allowed)) == (0, 30, 301)
 
 
 def test_sound_and_voiceover_on_a_row_that_counts_as_cut(desk):

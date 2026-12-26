@@ -13,7 +13,7 @@ from roughcut.schemas.edit_plan import EditPlan
 from roughcut.schemas.evaluation import Agreement, Evaluation, PlannerResult, VideoResult
 from roughcut.schemas.final_cut import FinalCut
 from roughcut.training.dataset import FinishedVideo, finished_videos, nothing_finished, recorded_ns
-from roughcut.training.split import held_out
+from roughcut.training.split import held_out, trained_videos
 from roughcut.video import Video
 
 SOUND_SECONDS = 1.0  # a sound effect this close to one in the finished edit counts as right
@@ -27,6 +27,9 @@ def evaluate_videos(videos: list[Video]) -> tuple[Evaluation, list[str]]:
     if not finished:
         raise nothing_finished(problems)
     unseen = held_out({name: recorded_ns(edit.index) for name, edit in finished.items()})
+    trained = trained_videos(videos[0].config.workspace_dir / "training")
+    problems += [f"{name}: a model was trained on it, so it is not counted in the table" for name in sorted(unseen & trained)]
+    unseen -= trained
     results = []
     for name, edit in finished.items():
         found, notes = _evaluate_video(edit, name in unseen)

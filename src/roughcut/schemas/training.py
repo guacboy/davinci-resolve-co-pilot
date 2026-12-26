@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from roughcut.schemas.base import Record
+from roughcut.schemas.base import Record, StoredRecord
 
 
 class TrainingExample(Record):
@@ -14,3 +14,10 @@ class TrainingExample(Record):
     system: str
     question: str
     answer: str
+
+
+class TrainedVideos(StoredRecord):
+    """What one training run learned from. Saved with its result."""
+
+    schema_version: Literal[1] = 1
+    videos: list[str]

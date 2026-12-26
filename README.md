@@ -2,11 +2,11 @@
 
 A local-first tool that turns raw OBS recordings into a rough cut in DaVinci Resolve Studio.
 
-**Status:** Milestones 1 to 4 and the first half of 5 are built and checked on generated clips: the dead air cutter, the
-reader for finished edits, the reference profiler, the Claude Desktop connection, and the local planner without training.
+**Status:** Milestones 1 to 5 are built and checked on generated clips: the dead air cutter, the
+reader for finished edits, the reference profiler, the Claude Desktop connection, and the local planner with its training.
 The dead air cutter has also run on 6.6 hours of real recordings. Reading them took 11 minutes and building the timeline
-with 3,969 cuts another 11, with every cut on the planned frame. Nobody has judged the cuts by eye and ear yet, so
-expect to tune the settings. There are no results about edit quality, because no finished edit was available.
+with 3,969 cuts another 11, with every cut on the planned frame. In a spot check of about 1.5 minutes no words were
+clipped, and the pauses were tightened after that. There are no results about edit quality, because no finished edit was available.
 
 - [Design](docs/design.md)
 - [Resolve API findings](docs/m0_findings.md)
@@ -133,13 +133,37 @@ With `local_planner` in `config.yaml`, a language model on your computer can mak
 roughcut plan projects/my-video.yaml --planner local_model
 ```
 
-It is not trained on your edits yet, so its cuts are not useful so far. After you finished videos and ran `roughcut diff`
-for them, these two commands collect training examples and compare all plans with your edits:
+Without training, its cuts are not useful. Training needs at least two finished videos for which you ran `roughcut diff`.
+The newest one is never trained on, because it tests the result.
+Keep the folder `workspace/training/runs/`. It records which videos a model has learned from, so `evaluate` does not test with them.
+
+**Set up training.** It needs an NVIDIA graphics card and about 60 GB of free space during the setup:
 
 ```bash
-roughcut dataset
+pip install "torch>=2.14,<2.15" --index-url https://download.pytorch.org/whl/cu130
+pip install -e ".[training]"
+hf download google/gemma-4-12B-it --local-dir local_ai/models/gemma-4-12B-it
+```
+
+Unpack the source code of the same llama.cpp release into `local_ai/llama.cpp-source/`. Then make the smaller file that the planner uses:
+
+```bash
+python local_ai/llama.cpp-source/convert_hf_to_gguf.py local_ai/models/gemma-4-12B-it --outtype bf16 --outfile local_ai/models/gemma-4-12B-it-BF16.gguf
+local_ai/llama.cpp/llama-quantize.exe local_ai/models/gemma-4-12B-it-BF16.gguf local_ai/models/gemma-4-12B-it-Q4_K_M.gguf Q4_K_M
+```
+
+You can delete the `BF16` file afterwards. Set `local_planner.model` in `config.yaml` to the `Q4_K_M` file.
+
+**Train and compare.** Close Resolve first, because training needs up to 14.5 GB of graphics memory.
+A test with 11 made-up examples took 6 minutes on an RTX 5060 Ti with 16 GB. More examples take longer.
+
+```bash
+roughcut train
 roughcut evaluate
 ```
+
+`train` prints the path for `local_planner.adapter` in `config.yaml`. `evaluate` compares the plans of all planners with your
+finished edits. To see the history of all runs, start `mlflow ui --backend-store-uri sqlite:///workspace/training/mlflow.db`.
 
 ## Measure the style of other creators
 
