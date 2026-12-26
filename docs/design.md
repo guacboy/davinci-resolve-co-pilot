@@ -52,7 +52,7 @@ Both are ignored by git and have a committed example.
 ## Dead air
 
 1. Quiet mic ranges are found by loudness. A recognized word inside one ends it, so quiet speech stays.
-   Speech recognition stretches some words over the pause next to them. Those are first shortened to where they are heard,
+   Speech recognition starts many words too early and stretches some over the pause next to them. Those are first shortened to where they are heard,
    with a limit 18 dB lower so soft speech stays. The transcript keeps both the recognized and the exact times.
 2. Game events are ranges clearly louder than the game track usually is. They stay, except in a pause of up to
    2 seconds, because a fast pace matters more there.

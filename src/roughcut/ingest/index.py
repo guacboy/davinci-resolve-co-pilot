@@ -17,7 +17,7 @@ from roughcut.schemas.chunk_index import RecordingIndex, Transcript, Word
 from roughcut.schemas.recording import Recording
 
 SHORTEST_WORD_SECONDS = 0.2  # Whisper gives some words no length at all
-PAUSE_IN_WORD_SECONDS = 0.3  # Whisper stretches some words over the pause next to them
+PAUSE_IN_WORD_SECONDS = 0.3  # shorter quiet moments in the middle of a word belong to it
 QUIETER_IN_WORD_DB = 18.0  # below mic_silence_db. Softly spoken parts of a word are louder than this
 SHORTEST_SOUND_SECONDS = 0.05  # with less sound than this, a word is too quiet to say where it is
 
@@ -47,7 +47,10 @@ def index_recording(recording: Recording, settings: DeadAir, transcriber: Transc
 
 
 def _without_pauses(words: list[Word], quiet: list[Interval]) -> list[Word]:
-    """Shorten words to where they can be heard. A word that is quiet as a whole stays as it is."""
+    """Shorten words to where they can be heard, because Whisper starts many too early and stretches some over a pause.
+
+    A word that is quiet as a whole stays as it is.
+    """
     ends = [end for _, end in quiet]
     exact = []
     for word in words:
@@ -56,7 +59,10 @@ def _without_pauses(words: list[Word], quiet: list[Interval]) -> list[Word]:
             if start >= word.end:
                 break
             pauses.append((max(start, word.start), min(end, word.end)))
-        pauses = [(start, end) for start, end in pauses if _lasts(start, end, PAUSE_IN_WORD_SECONDS)]
+        pauses = [
+            (start, end) for start, end in pauses
+            if start == word.start or end == word.end or _lasts(start, end, PAUSE_IN_WORD_SECONDS)
+        ]
         heard = subtract([(word.start, word.end)], pauses) if pauses else []
         start, end = max(heard, key=lambda part: part[1] - part[0], default=(0.0, 0.0))
         is_clear = _lasts(start, end, SHORTEST_SOUND_SECONDS)
