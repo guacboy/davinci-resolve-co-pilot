@@ -1,4 +1,4 @@
-"""Command line: roughcut <ingest|plan|build|cut|diff|profile> projects/<video_id>.yaml, or roughcut <library|dataset|evaluate>"""
+"""Command line: roughcut <ingest|plan|build|cut|diff|profile> projects/<video_id>.yaml, or roughcut <library|dataset|train|evaluate>"""
 
 import argparse
 import sys
@@ -11,7 +11,7 @@ from roughcut.diff.classify import folder_kinds
 from roughcut.diff.final_cut import make_final_cut
 from roughcut.diff.report import compare
 from roughcut.diff.voiceovers import find_takes
-from roughcut.errors import ConfigError, PlanError, ProfileError, RoughcutError
+from roughcut.errors import ConfigError, PlanError, ProfileError, RoughcutError, TrainingError
 from roughcut.evaluation.evaluate import evaluate_videos, table
 from roughcut.ingest.chapters import chapter_text, make_chapters
 from roughcut.ingest.index import index_recording
@@ -30,6 +30,7 @@ from roughcut.profiler.policy import target_path, update_policy
 from roughcut.resolve.bridge import connect
 from roughcut.resolve.read_timeline import read_timeline
 from roughcut.schemas.chunk_index import Chapter, ChunkIndex, RecordingIndex
+from roughcut.schemas.evaluation import PlannerResult
 from roughcut.schemas.final_cut import FinalCut, VoiceoverTake
 from roughcut.schemas.sound_library import SoundLibrary
 from roughcut.style_guide import style_guide_version
@@ -183,6 +184,39 @@ def dataset(config: Config, videos: list[Video]) -> None:
     print(f"{sum(counts.values())} examples from {len(counts)} videos: {path}")
 
 
+def train(config: Config, videos: list[Video]) -> None:
+    """Teach the local planner how the finished videos were edited."""
+    if not config.trainer:
+        raise TrainingError("config.yaml has no trainer, see config.example.yaml")
+    try:
+        from roughcut.training.run import train_planner
+    except ImportError as error:
+        raise TrainingError(f"{error.name} is missing. README.md says how to install what training needs") from error
+    adapter, problems = train_planner(config.trainer, videos, config.workspace_dir / "training")
+    for problem in problems:
+        print(f"skipped {problem}")
+    print(f"trained: {adapter}\nto use it, write this path into local_planner.adapter in config.yaml. "
+          f"local_planner.model has to be made from {config.trainer.model.name}")
+
+
+def _track(config: Config, summary: list[PlannerResult]) -> None:
+    """Keep the numbers of every evaluation, so progress can be seen over time."""
+    try:
+        from roughcut.training.tracking import log, tracked
+    except ImportError as error:
+        print(f"this evaluation is not added to the history, because {error.name} is missing. README.md says how to install it")
+        return
+    for line in summary:
+        numbers = line.model_dump(exclude={"planner", "model", "videos"})
+        parameters = {"planner": line.planner, "model": line.model or "none", "videos": ", ".join(line.videos)}
+        try:
+            with tracked(config.workspace_dir / "training", "evaluation", line.planner, parameters):
+                log(numbers)
+        except TrainingError as error:
+            print(f"warning: this evaluation is not added to the history: {error}")
+            return
+
+
 def evaluate(config: Config, videos: list[Video]) -> None:
     """Compare all plans with the finished edits."""
     folder = config.workspace_dir / "evaluation"
@@ -193,6 +227,7 @@ def evaluate(config: Config, videos: list[Video]) -> None:
     results = table(evaluation.summary)
     (folder / "results.md").write_text(results + "\n", encoding="utf-8")
     print(f"{results}\nresults: {folder}")
+    _track(config, evaluation.summary)
     count = len({result.video_id for result in evaluation.videos if result.is_held_out})
     if count < FEW_VIDEOS:
         print(f"held out videos: {count}. That is too few to judge a planner")
@@ -261,7 +296,7 @@ def cut(video: Video) -> None:
 
 
 COMMANDS = {"ingest": ingest, "plan": plan, "build": build, "cut": cut, "diff": diff}
-FOR_ALL_VIDEOS = {"dataset": dataset, "evaluate": evaluate}
+FOR_ALL_VIDEOS = {"dataset": dataset, "train": train, "evaluate": evaluate}
 FEW_VIDEOS = 3
 PROFILE, LIBRARY = "profile", "library"
 WITHOUT_VIDEO = (PROFILE, LIBRARY, *FOR_ALL_VIDEOS)
@@ -269,8 +304,8 @@ WITHOUT_VIDEO = (PROFILE, LIBRARY, *FOR_ALL_VIDEOS)
 
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="roughcut", description="Turn OBS recordings into a rough cut in Resolve.")
-    parser.add_argument("command", choices=[*COMMANDS, *WITHOUT_VIDEO], help="cut runs ingest, plan and build, diff reads the finished edit, profile measures reference videos, library lists your sounds, dataset collects training examples, evaluate compares plans with finished edits")
-    parser.add_argument("project", type=Path, nargs="?", help="settings file of the video, projects/<video_id>.yaml (optional for profile, unused for library, dataset and evaluate)")
+    parser.add_argument("command", choices=[*COMMANDS, *WITHOUT_VIDEO], help="cut runs ingest, plan and build, diff reads the finished edit, profile measures reference videos, library lists your sounds, dataset collects training examples, train teaches the local model, evaluate compares plans with finished edits")
+    parser.add_argument("project", type=Path, nargs="?", help="settings file of the video, projects/<video_id>.yaml (optional for profile, unused for library, dataset, train and evaluate)")
     parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="shared settings (default: config.yaml)")
     parser.add_argument("--plan", type=Path, help="build this plan, or compare the edit with it")
     parser.add_argument("--planner", choices=[SILENCE, LOCAL], default=SILENCE, help="for plan: remove only silence, or let the local model decide")

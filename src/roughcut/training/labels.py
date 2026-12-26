@@ -4,7 +4,7 @@ from roughcut.diff.additions import used_sounds
 from roughcut.diff.moments import footage_at
 from roughcut.intervals import Interval, overlap
 from roughcut.plan.blocks import Block
-from roughcut.planners.task import MOST_SFX, MOST_VOICEOVERS, Answer, Part, SoundAnswer
+from roughcut.planners.task import LATEST_SOUND, MOST_SFX, MOST_VOICEOVERS, Answer, Part, SoundAnswer
 from roughcut.schemas.edit_plan import EditPlan
 from roughcut.schemas.final_cut import FinalCut
 from roughcut.schemas.sound_library import LibrarySound
@@ -32,8 +32,11 @@ def right_answer(part: Part, draft: EditPlan, final: FinalCut, library: list[Lib
             continue
         source, at = footage_at(final.clips, clip.start)
         row, name = _row_at(part, cut, source, at), names.get((clip.file or "").casefold())
-        if row and name:
-            sounds.append(SoundAnswer(row=row, seconds=round(round(max(at - part.block(row).anchor, 0.0), 3), 1), file=name))
+        if not row or not name:
+            continue
+        seconds = round(round(max(at - part.block(row).anchor, 0.0), 3), 1)
+        if seconds <= LATEST_SOUND:
+            sounds.append(SoundAnswer(row=row, seconds=seconds, file=name))
     takes = [_row_at(part, cut, take.recording, take.at) for take in final.voiceovers]
     voiceovers = sorted({row for row in takes if row})
     return Answer(cut=cut, sfx=sounds[:MOST_SFX], voiceovers=voiceovers[:MOST_VOICEOVERS])

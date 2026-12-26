@@ -22,6 +22,8 @@ dev = ["pytest>=9,<10"]
 profiler = ["demucs>=4.1,<5"]
 # Only for suggested tags in the library command. Also needs torch
 tags = ["transformers>=5.10.1,<6"]
+# Only for the train command, and to keep a history of evaluations. Also needs torch
+training = ["transformers>=5.27,<6", "peft>=0.22,<1", "bitsandbytes>=0.51,<1", "accelerate>=1.16,<2", "mlflow>=3.19,<4"]
 
 [project.scripts]
 roughcut = "roughcut.cli:main"

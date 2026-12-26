@@ -33,6 +33,11 @@ local_planner:
   model: "./local_ai/models/gemma-4-E4B-it-Q4_0.gguf"
   adapter: ""                # what training on your own edits added
 
+# Optional. What "roughcut train" needs. local_planner.model has to be the same model as a .gguf file.
+trainer:
+  model: "./local_ai/models/gemma-4-12B-it"
+  converter: "./local_ai/llama.cpp-source/convert_lora_to_gguf.py"
+
 # Finished videos of creators you want to learn from. Every video in a folder is measured.
 references: []
 # Example:

@@ -38,7 +38,7 @@ Both are ignored by git and have a committed example.
 
 | File | Keys |
 |---|---|
-| `config.yaml` | `library.sfx_dir`, `library.music_dir`, `library.png_dir`, `library.green_screen_dir`, `workspace_dir`, `dead_air.mic_silence_db`, `dead_air.min_silence_seconds`, `dead_air.game_event_db`, `dead_air.padding_ms`, `transcription.model`, `transcription.language`, `summarizer.server`, `summarizer.model`, `local_planner.server`, `local_planner.model`, `local_planner.adapter`, `references` |
+| `config.yaml` | `library.sfx_dir`, `library.music_dir`, `library.png_dir`, `library.green_screen_dir`, `workspace_dir`, `dead_air.mic_silence_db`, `dead_air.min_silence_seconds`, `dead_air.game_event_db`, `dead_air.padding_ms`, `transcription.model`, `transcription.language`, `summarizer.server`, `summarizer.model`, `local_planner.server`, `local_planner.model`, `local_planner.adapter`, `trainer.model`, `trainer.converter`, `references` |
 | `projects/<video_id>.yaml` | `video_id`, `resolve_project_name`, `raw_footage_dir`, `voiceover_dir`, `final_video_dir`, `recording_order` |
 
 - Configured folders are read in place and never modified.
@@ -52,7 +52,7 @@ Both are ignored by git and have a committed example.
 ## Dead air
 
 1. Quiet mic ranges are found by loudness. A recognized word inside one ends it, so quiet speech stays.
-   Speech recognition stretches some words over the pause next to them. Those are first shortened to where they are heard,
+   Speech recognition starts many words too early and stretches some over the pause next to them. Those are first shortened to where they are heard,
    with a limit 18 dB lower so soft speech stays. The transcript keeps both the recognized and the exact times.
 2. Game events are ranges clearly louder than the game track usually is. They stay, except in a pause of up to
    2 seconds, because a fast pace matters more there.
@@ -174,7 +174,7 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
 ## Local planner
 
 `roughcut plan --planner local_model` first saves the draft of the silence baseline, then a plan from a language model on
-this computer. Training is not built yet, so without an adapter its decisions are close to arbitrary.
+this computer. Without an adapter from training, its decisions are close to arbitrary.
 
 - The model reads one part at a time: a chapter, or at most 60 rows of it. A row is a block that the draft keeps. It also
   gets the first 6,000 characters of the style guide, the sound effects, the aims and the chapter summary.
@@ -190,12 +190,24 @@ less than half of what the draft kept of it is in the finished edit. The example
 **Evaluation.** `roughcut evaluate` compares the newest valid plan of every planner and model with the finished edits.
 
 - The newest fifth of the videos, at least one, is held out. Only these count in the table, and training skips them.
+  Every training run saves which videos it learned from. If one of them is among the newest later, it is not counted either.
 - Kept and cut footage is compared by seconds. A sound effect counts as right when it is the same file within 1 second, a voiceover within 5.
 - Manual edits are parts cut or brought back, and sounds and voiceovers that changed. The minutes saved assume 10 seconds
   per edit compared with starting from nothing. That is an assumption, not a measurement.
 - It warns when planners were run on different videos, when one planner used more than one model, and when fewer than
   three videos are held out.
 - A video that shares recordings with another one is left out, so no footage is both trained on and tested with.
+
+**Training.** `roughcut train` makes the examples again and trains an adapter (QLoRA) for the unchanged base model.
+
+- The base model is loaded with 4 bits per weight. Only the language layers are trained, in 3 rounds with 8 examples per step.
+- Training reads the same text that llama-server builds, with thinking turned off. Only the answer counts for the loss.
+- Examples over 6,144 tokens are left out, the longest that fits. When the graphics memory is full, training stops,
+  because Windows would otherwise continue in normal memory and become many times slower.
+- The loss on the held out videos is measured before training and after each round. It never decides anything.
+- The adapter is converted for llama.cpp and gets its name from the base model and the time. That name is in every plan it makes.
+- MLflow keeps the settings, losses and evaluations in `workspace/training/mlflow.db`. Its telemetry is turned off, and
+  training does not use the internet.
 
 ## Sound library
 
@@ -260,4 +272,13 @@ generated media. "Proven" needs real videos and stays open until then.
 Results from generated data show that the code works. They are never reported as model quality.
 
 Local planner: Gemma 4 12B with 4-bit QLoRA, served by llama.cpp. Fallback: Ministral 3 8B.
-Measure peak video memory with one training step before starting milestone 5.
+
+Measured on the RTX 5060 Ti with 16 GB, for one example including the change of the weights:
+
+| Tokens | Seconds | Graphics memory |
+|---|---|---|
+| 1,024 | 3.4 | 9.2 GB |
+| 2,800 | 11.6 | 10.7 GB |
+| 4,096 | 18.5 | 12.0 GB |
+| 6,144 | 32.3 | 14.5 GB |
+| 8,192 | - | does not fit |

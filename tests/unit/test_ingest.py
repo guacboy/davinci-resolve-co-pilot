@@ -192,7 +192,10 @@ def test_failed_transcription_leaves_no_audio_behind(index, tmp_path):
     pytest.param((1, 3), [(1.5, 2.5)], (1, 1.5), id="equal parts"),
     pytest.param((1, 5), [(1.5, 2), (3, 3.5), (4, 4.5)], (2, 3), id="several pauses"),
     pytest.param((1, 3), [(1.5, 1.75), (2, 2.25)], (1, 3), id="only short dips"),
-    pytest.param((1, 3), [(0, 1.25), (2.75, 4)], (1, 3), id="little of a long pause is inside"),
+    pytest.param((1, 3), [(0, 1.25), (2.75, 4)], (1.25, 2.75), id="little of a long pause is inside"),
+    pytest.param((1, 3), [(1, 1.1), (2.9, 3)], (1.1, 2.9), id="short quiet at both edges"),
+    pytest.param((1, 3), [(0.9, 1.2), (2, 2.25)], (1.2, 3), id="quiet start and a short dip"),
+    pytest.param((1, 3), [(0.9, 1.2), (1.6, 2)], (2, 3), id="quiet start and a pause"),
     pytest.param((1, 3), [(0, 1), (3, 4)], (1, 3), id="pauses touch the word"),
     pytest.param((1, 3), [(1, 1.5), (2.5, 3)], (1.5, 2.5), id="pauses start and end with the word"),
     pytest.param((1, 3), [(1, 3)], (1, 3), id="quiet as a whole"),
@@ -205,6 +208,15 @@ def test_word_stretched_over_a_pause(spoken, quiet, expected):
     exact = _without_pauses([word(*spoken)], quiet)
     assert exact == [word(*expected)]
     assert _without_pauses(exact, quiet) == exact
+
+
+def test_soft_first_consonant_stays(make_obs_file, index_copy, transcript, tmp_path):
+    """Whisper starts the word 0.2 s too early. It really starts with 0.1 s at -50 dB."""
+    mic = "sin(2*PI*440*t)*(0.2*between(t,1,1.5)+0.0045*between(t,0.9,1))"
+    found = index_copy(make_obs_file(tmp_path / "soft.mkv", seconds=3, mic=mic))(FakeTranscriber(words=[word(0.7, 1.7)]))
+    [spoken] = Transcript.load(transcript).best_words
+    assert (spoken.start, spoken.end) == pytest.approx((0.9, 1.5), abs=0.03)
+    assert draft_ranges(found, 0.1) == [pytest.approx((0.8, 1.6), abs=0.03)]
 
 
 def test_overlapping_and_unsorted_words_are_shortened_on_their_own():

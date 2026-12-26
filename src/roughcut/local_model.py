@@ -65,6 +65,7 @@ class LocalModel:
         request = {
             "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": question}],
             "temperature": 0, "max_tokens": max_tokens,
+            "chat_template_kwargs": {"enable_thinking": False},  # training uses the text without it too
             "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}},
         }
         try:

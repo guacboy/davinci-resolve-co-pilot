@@ -21,6 +21,7 @@ LONGEST_BEFORE = 200  # characters of what was said just before
 LONGEST_GUIDE = 6000  # characters of the style guide. The rules come first in it, notes about other videos last.
 MOST_SFX = 6  # per part
 MOST_VOICEOVERS = 3
+LATEST_SOUND = 30  # seconds after the start of its row
 LONGEST_LIBRARY = 9000  # characters
 NEAR = 60.0  # seconds a block can reach out of its chapter
 SHORTEST_ROW = 0.01  # seconds of a sentence that the draft has to keep
@@ -103,9 +104,10 @@ def fitting_sounds(library: list[LibrarySound]) -> list[LibrarySound]:
 def answer_schema(part: Part, library: list[LibrarySound]) -> dict:
     """JSON schema that only allows rows of this part and files that exist, so an answer cannot be invalid."""
     rows = {"enum": list(range(1, len(part.blocks) + 1))}
+    seconds = {"enum": [tenths / 10 for tenths in range(LATEST_SOUND * 10 + 1)]}  # llama.cpp ignores the limits of a decimal number
     sound = {
         "type": "object", "additionalProperties": False, "required": ["row", "seconds", "file"],
-        "properties": {"row": rows, "seconds": {"type": "number", "minimum": 0, "maximum": 30}, "file": {"enum": [item.name for item in library]}},
+        "properties": {"row": rows, "seconds": seconds, "file": {"enum": [item.name for item in library]}},
     }
     lists = {"cut": {"type": "array", "items": rows, "maxItems": len(part.blocks)}}
     if library:
