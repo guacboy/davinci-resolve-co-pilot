@@ -3,19 +3,21 @@
 import os
 from collections.abc import Sequence
 from datetime import datetime
+from math import ceil, floor
 from pathlib import Path
 
 from roughcut.errors import BuildError
-from roughcut.plan.spans import Span, marker_frames
+from roughcut.plan.sounds import SPARE_SECONDS, PlacedSound
+from roughcut.plan.spans import Pin, Span, marker_frames
 from roughcut.resolve.project import open_project, timelines
-from roughcut.resolve.tracks import BACKUP_TRACK, EMBEDDED_TRACK_NAMES, EMPTY_TRACK_NAMES, MARKER_COLORS
-from roughcut.schemas.edit_plan import Marker
+from roughcut.resolve.tracks import BACKUP_TRACK, EMBEDDED_TRACK_NAMES, MARKER_COLORS, added_track_names
 from roughcut.schemas.recording import Recording
 from roughcut.timebase import rate_name
 
 
 def build_timeline(
-    resolve, project_name: str, timeline_name: str, spans: list[Span], backup_dir: Path, markers: Sequence[Marker] = (),
+    resolve, project_name: str, timeline_name: str, spans: list[Span], backup_dir: Path,
+    markers: Sequence[Pin] = (), sounds: Sequence[PlacedSound] = (),
 ) -> str:
     """Back up the project, then place all spans on a new timeline. Returns the timeline name.
 
@@ -34,7 +36,8 @@ def build_timeline(
         project.SetCurrentTimeline(timeline)
         # The format comes first, so a refused frame rate leaves the media pool as it was.
         _set_format(timeline, spans[0].recording)
-        clips = _pool_clips(pool, spans)
+        known = _known_clips(pool)
+        clips = _recording_clips(pool, known, spans)
         items = [
             {"mediaPoolItem": clips[span.recording.id], "startFrame": span.start_frame, "endFrame": span.end_frame}
             for span in spans
@@ -42,7 +45,8 @@ def build_timeline(
         if not pool.AppendToTimeline(items):
             raise BuildError("Resolve refused the cuts and placed nothing")
         _check_result(timeline, spans)
-        _label_tracks(timeline)
+        _label_tracks(timeline, max((sound.track + 1 for sound in sounds), default=1))
+        _add_sounds(pool, known, timeline, sounds)
         _add_markers(timeline, spans, markers)
     except BaseException:
         if previous:
@@ -59,20 +63,32 @@ def _back_up(manager, project_name: str, backup_dir: Path) -> None:
         raise BuildError(f"the project backup failed, so nothing was changed. A new project has to be saved in Resolve once: {path}")
 
 
-def _pool_clips(pool, spans: list[Span]) -> dict:
-    """Media pool clips by recording ID. Recordings already in the project are reused."""
-    recordings = {span.recording.id: span.recording for span in spans}
+def _known_clips(pool) -> dict:
+    """Every clip of the media pool by its file, so nothing is imported twice."""
     known = {}
     folders = [pool.GetRootFolder()]
     while folders:
         folder = folders.pop()
         folders += folder.GetSubFolderList()
         known |= {_path_key(clip.GetClipProperty("File Path")): clip for clip in folder.GetClipList()}
+    return known
+
+
+def _pool_clip(pool, known: dict, path: Path):
+    key = _path_key(path)
+    if key not in known:
+        imported = pool.ImportMedia([str(path)])
+        if not imported:
+            raise BuildError(f"Resolve cannot import {path}")
+        known[key] = imported[0]
+    return known[key]
+
+
+def _recording_clips(pool, known: dict, spans: list[Span]) -> dict:
+    """Media pool clips by recording ID."""
     clips = {}
-    for recording in recordings.values():
-        clip = known.get(_path_key(recording.path)) or next(iter(pool.ImportMedia([str(recording.path)]) or []), None)
-        if not clip:
-            raise BuildError(f"Resolve cannot import {recording.path}")
+    for recording in {span.recording.id: span.recording for span in spans}.values():
+        clip = _pool_clip(pool, known, recording.path)
         # Frames in the plan count at the measured rate, so a different rate would shift every cut.
         rate = float(clip.GetClipProperty("FPS"))
         if abs(rate - float(recording.frame_rate)) > 0.01:
@@ -140,17 +156,46 @@ def _check_result(timeline, spans: list[Span]) -> None:
             raise BuildError(f"audio track {track} ({name}) does not line up with the video")
 
 
-def _add_markers(timeline, spans: list[Span], markers: Sequence[Marker]) -> None:
+def _add_sounds(pool, known: dict, timeline, sounds: Sequence[PlacedSound]) -> None:
+    if not sounds:
+        return
+    origin, rate = timeline.GetStartFrame(), float(timeline.GetSettings()["timelineFrameRate"])
+    first_track = len(EMBEDDED_TRACK_NAMES) + 1
+    items = []
+    for sound in sounds:
+        clip = _pool_clip(pool, known, sound.path)
+        # Frames of a sound count at the rate of the project, which can differ from the timeline.
+        length = sound.length / rate * float(clip.GetClipProperty("FPS"))
+        items.append({
+            "mediaPoolItem": clip, "mediaType": 2, "trackIndex": first_track + sound.track, "recordFrame": origin + sound.frame,
+            # Without a range, Resolve would use the in and out marks the user has set on the clip.
+            "startFrame": 0, "endFrame": max(floor(length) if sound.is_shortened else ceil(length), 1),
+        })
+    if not pool.AppendToTimeline(items):
+        raise BuildError("Resolve refused the sound effects")
+    # A sound on top of another one would silently lose a part, so read everything back.
+    for track in {sound.track for sound in sounds}:
+        wanted = [sound for sound in sounds if sound.track == track]
+        placed = timeline.GetItemListInTrack("audio", first_track + track) or []
+        if len(placed) != len(wanted):
+            raise BuildError(f"Resolve placed {len(placed)} of {len(wanted)} sound effects on track {first_track + track}")
+        for item, sound in zip(placed, wanted):
+            is_short = not sound.is_shortened and item.GetDuration() < sound.length - SPARE_SECONDS * rate
+            if item.GetStart() != origin + sound.frame or is_short:
+                raise BuildError(f"the sound effect {sound.path.name} is not where the plan put it")
+
+
+def _add_markers(timeline, spans: list[Span], markers: Sequence[Pin]) -> None:
     for marker, frame in zip(markers, marker_frames(markers, spans)):
         # AddMarker counts from the start of the timeline, unlike the positions of clips.
         if not timeline.AddMarker(frame, MARKER_COLORS[marker.kind], marker.kind, marker.note, 1, marker.id):
             raise BuildError(f"Resolve refused the marker on {marker.id}")
 
 
-def _label_tracks(timeline) -> None:
+def _label_tracks(timeline, sfx_tracks: int) -> None:
     if not timeline.SetTrackEnable("audio", BACKUP_TRACK, False):
         raise BuildError("Resolve did not disable the backup mix track")
-    names = EMBEDDED_TRACK_NAMES + EMPTY_TRACK_NAMES
+    names = [*EMBEDDED_TRACK_NAMES, *added_track_names(sfx_tracks)]
     for track, name in enumerate(names, start=1):
         if track > timeline.GetTrackCount("audio"):
             timeline.AddTrack("audio", "stereo")

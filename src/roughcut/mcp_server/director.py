@@ -8,19 +8,23 @@ from datetime import datetime
 from pathlib import Path
 
 from roughcut.config import load_config, load_project, check_folders
+from roughcut.diff.additions import report_lines
 from roughcut.errors import ConfigError, PlanError, RoughcutError
 from roughcut.intervals import Interval, subtract
 from roughcut.plan.blocks import Block, in_chapter, segments_version
+from roughcut.plan.layout import Layout
 from roughcut.plan.patch import Footage, apply_edits, place_marker, read_edits, read_markers
+from roughcut.plan.scripts import make_intro, place_voiceovers, read_voiceovers
+from roughcut.plan.sounds import place_sfx, read_sfx
 from roughcut.plan.store import latest_version, save_new_version
 from roughcut.plan.validate import validate_plan
-from roughcut.planners.silence_baseline import make_plan
 from roughcut.profiler.policy import policy_path, target_path
 from roughcut.schemas.chunk_index import Chapter, ChunkIndex, RecordingIndex
 from roughcut.schemas.diff_report import Change, DiffReport
 from roughcut.schemas.edit_plan import EditPlan, Planner
 from roughcut.schemas.style_policy import StylePolicy
 from roughcut.schemas.style_profile import CreatorProfile, Metrics, TargetProfile
+from roughcut.style_guide import load_style_guide, save_style_guide, style_guide_version
 from roughcut.video import Video, build_rough_cut, clock
 
 PLANNER = "claude_director"
@@ -29,7 +33,9 @@ CHARACTERS_PER_TOKEN = 4  # a common estimate for English text
 EXCERPT = 100  # characters of a chapter without a summary
 MOST_NOTES, LONGEST_NOTE = 10, 300
 MOST_PROBLEMS = 30
+VOICEOVER_GAP, MOST_GAPS = 5.0, 5  # seconds, and how many cut gaps are named
 HARDLY_KEPT = 0.5  # seconds of a gap that are not worth a line
+DIRECTED = ("edits", "markers", "sfx", "intro", "voiceovers", "notes")  # what a patch can change in a plan
 KEPT, CUT = 0.9, 0.1  # share of a block that is kept, for blocks shown as fully kept or cut
 
 
@@ -45,13 +51,22 @@ class Director:
         """Run a tool and log how much text went in and out."""
         with self.lock:
             video = self._video(video_id)
-            try:
-                answer = getattr(self, f"_{tool}")(video, **arguments)
-            except RoughcutError as error:
-                _log(video, tool, arguments, str(error))
-                raise
-            _log(video, tool, arguments, answer)
-            return answer
+            return self._logged(_log_path(video.workspace), tool, video, **arguments)
+
+    def call_shared(self, tool: str, **arguments) -> str:
+        """Run a tool that does not belong to one video."""
+        with self.lock:
+            workspace = load_config(self.config_path).workspace_dir
+            return self._logged(_log_path(workspace), tool, workspace, **arguments)
+
+    def _logged(self, log: Path, tool: str, place: Video | Path, **arguments) -> str:
+        try:
+            answer = getattr(self, f"_{tool}")(place, **arguments)
+        except RoughcutError as error:
+            _log(log, tool, arguments, str(error))
+            raise
+        _log(log, tool, arguments, answer)
+        return answer
 
     def _video(self, video_id: str) -> Video:
         """Settings are read on every call, so a new video needs no restart."""
@@ -87,8 +102,13 @@ class Director:
             f"recordings: {lengths}",
             "chapter, recording, range, kept time, loud moments of voice and game, summary",
         ]
-        if plan.edits:
-            header.insert(1, f"{len(plan.edits)} blocks edited, {len(plan.markers)} markers. Notes: {' / '.join(plan.notes) or 'none'}")
+        if any(getattr(plan, name) for name in DIRECTED):
+            header.insert(1, (
+                f"{len(plan.edits)} blocks edited, {len(plan.markers)} markers, {len(plan.sfx)} sound effects, "
+                f"{len(plan.voiceovers)} voiceovers, {'an' if plan.intro else 'no'} intro. Notes: {' / '.join(plan.notes) or 'none'}"
+            ))
+        if plan.intro:
+            header.insert(2, f"intro: {' '.join(plan.intro.text.split())}")
         return _in_parts(header, rows, start_at)
 
     def _get_chunk(self, video: Video, chapter_id: str, start_at: str | None = None) -> str:
@@ -101,25 +121,40 @@ class Director:
         item = next(item for item in index.recordings if item.recording.id == chapter.recording)
         edited = {edit.id for edit in plan.edits}
         marked = {marker.id for marker in plan.markers}
-        rows, hidden, hidden_seconds = [], 0, 0.0
+        rows, hidden = [], []
         for block in footage.blocks.values():
             if not in_chapter(block, chapter):
                 continue
             if block.is_gap and block.id not in edited and _overlap(block, kept) < max(HARDLY_KEPT, CUT * (block.end - block.start)):
-                hidden, hidden_seconds = hidden + 1, hidden_seconds + block.end - block.start
+                hidden.append(block)
                 continue
-            rows.append((block.id, _block_row(block, item, kept, block.id in marked)))
+            added = [f"{{sfx {sound.file}}}" for sound in plan.sfx if sound.id == block.id]
+            added += [f"{{voiceover {voiceover.place}: {voiceover.text}}}" for voiceover in plan.voiceovers if voiceover.id == block.id]
+            rows.append((block.id, " ".join([_block_row(block, item, kept, block.id in marked), *added])))
         header = [
             f"{chapter.id}, plan version {version}. IDs below start with {chapter.recording}_ (write {chapter.recording}_seg_0001)",
             "ID, start, seconds, flags (V loud voice, G loud game, S scene change, M has a marker, CUT, PART = only that much is kept), words",
         ]
         if hidden:
-            header.append(f"{hidden} silent gaps ({clock(hidden_seconds)}) are already cut and not listed")
+            header.append(f"{len(hidden)} silent gaps ({clock(sum(block.end - block.start for block in hidden))}) are already cut and not listed")
+            longest = sorted((block for block in hidden if block.end - block.start >= VOICEOVER_GAP), key=lambda block: block.start - block.end)[:MOST_GAPS]
+            if longest:
+                names = (f"{block.id.removeprefix(f'{block.recording}_')} {clock(block.start)} {block.end - block.start:.0f} s" for block in longest)
+                header.append(f"the longest, to keep if a voiceover needs footage: {', '.join(names)}")
+        return _in_parts(header, rows, start_at)
+
+    def _get_sfx_library(self, video: Video, search: str = "", start_at: str | None = None) -> str:
+        sounds = video.sfx_library().sounds
+        wanted = search.lower().split()
+        found = [sound for sound in sounds if all(word in f"{sound.name} {sound.tag or ''}".lower() for word in wanted)]
+        rows = [(sound.name, f"{sound.name} | {sound.duration:.1f}{f' | {sound.tag}' if sound.tag else ''}") for sound in found]
+        header = [f"{len(found)} of {len(sounds)} sound effects: file | seconds | tag"]
         return _in_parts(header, rows, start_at)
 
     def _patch_plan(
-        self, video: Video, version: int, model: str, edits: list[dict], markers: list[dict],
-        remove_markers: list[str], notes: list[str] | None,
+        self, video: Video, version: int, model: str, edits: list = (), markers: list = (), remove_markers: list[str] = (),
+        sfx: list = (), remove_sfx: list[str] = (), voiceovers: list = (), remove_voiceovers: list[str] = (),
+        intro: object = None, notes: list[str] | None = None,
     ) -> str:
         if not model.strip():
             raise PlanError("model is empty, give the name of the model you are running as")
@@ -129,7 +164,12 @@ class Director:
             raise PlanError(f"version {version} is not the newest plan, that is version {current}. Look at what changed before you patch it")
         requested, problems = read_edits(edits, footage)
         wanted, marker_problems = read_markers(markers, footage)
-        problems += marker_problems + _note_problems(notes)
+        # Read before anything is saved, so a missing folder cannot hide a finished patch.
+        library = {sound.name: sound.duration for sound in video.sfx_library().sounds} if sfx or plan.sfx else {}
+        wanted_sfx, sfx_problems = read_sfx(sfx, footage, library)
+        wanted_voiceovers, voiceover_problems = read_voiceovers(voiceovers, footage)
+        new_intro, intro_problems = (plan.intro, []) if intro is None else (None, []) if intro == {} else make_intro(intro, footage)
+        problems += marker_problems + sfx_problems + voiceover_problems + intro_problems + _note_problems(notes)
         merged = {edit.id: edit for edit in plan.edits} | requested
         chosen = [merged[name] for name in footage.blocks if merged.get(name)]
         current_path = latest_version(video.plans)
@@ -138,21 +178,33 @@ class Director:
 
         placed = {(marker.id, marker.kind): marker.note for marker in plan.markers if marker.id not in remove_markers}
         placed |= {(request.id, request.kind): request.note for request in wanted}
-        problems += [f"{name[:40]}: has no marker to remove" for name in remove_markers if name not in {marker.id for marker in plan.markers}]
+        sounds = {(sound.id, sound.file, sound.after, sound.seconds): sound for sound in [*(old for old in plan.sfx if old.id not in remove_sfx), *wanted_sfx]}
+        scripts = {item.id: item for item in plan.voiceovers if item.id not in remove_voiceovers} | {item.id: item for item in wanted_voiceovers}
+        for kind, names, present in (
+            ("marker", remove_markers, plan.markers), ("sound effect", remove_sfx, plan.sfx), ("voiceover", remove_voiceovers, plan.voiceovers),
+        ):
+            problems += [f"{name[:40]}: has no {kind} to remove" for name in names if name not in {item.id for item in present}]
+        layout = Layout(keep)
+        # The same moment can be described in two ways, and two copies would only be louder.
+        placed_sfx = [place_sfx(sound, layout, footage) for sound in sounds.values()]
         changed = plan.model_copy(update={
             "planner": Planner(name=PLANNER, model=model.strip()), "keep": keep, "edits": chosen,
             "markers": [place_marker(name, kind, note, keep, footage) for (name, kind), note in placed.items()],
+            "sfx": list({(sound.id, sound.file, sound.at): sound for sound in placed_sfx}.values()),
+            "voiceovers": place_voiceovers(scripts.values(), layout, footage),
+            "intro": plan.intro if intro_problems else new_intro,
+            "style_guide_version": style_guide_version(video.config.workspace_dir),
             "notes": plan.notes if notes is None or _note_problems(notes) else notes,
             "padding": footage.padding, "draft": draft_name, "parent": current_path.name,
             "segments_version": segments_version(footage.blocks.values()),
         })
         lines = []
-        if (changed.edits, changed.markers, changed.notes) == (plan.edits, plan.markers, plan.notes):
+        if all(getattr(changed, name) == getattr(plan, name) for name in DIRECTED):
             lines.append(f"nothing changed, version {current} is still the newest")
         else:
             save_new_version(changed, video.plans, current + 1)
             lines.append(f"saved version {current + 1}: {_result(changed, video)}")
-            problems += validate_plan(changed, changed.recordings)
+            problems += validate_plan(changed, changed.recordings, library)
         if plan.planner.name == PLANNER and plan.planner.model != changed.planner.model:
             lines.append(f"warning: version {current} was made by {plan.planner.model}, plans of two models cannot be compared fairly")
         if problems:
@@ -165,7 +217,7 @@ class Director:
         index = video.load_index()
         version, plan, _ = _current_plan(video, index)
         video.load_plan(latest_version(video.plans), [item.recording for item in index.recordings])
-        return f"version {version} is valid: {_result(plan, video)}, {len(plan.markers)} markers"
+        return f"version {version} is valid: {_result(plan, video)}, {len(plan.markers)} markers, {len(plan.sfx)} sound effects"
 
     def _build_timeline(self, video: Video) -> str:
         _current_plan(video, video.load_index())
@@ -207,10 +259,19 @@ class Director:
             f"planned {clock(report.planned_seconds)}, the user kept {clock(report.kept_seconds)}",
             f"{report.precision:.0%} of the plan stayed, {report.recall:.0%} of the finished edit was planned",
             f"added by the user: {', '.join(f'{count} {kind}' for kind, count in report.added.items()) or 'nothing'}",
+            *report_lines(report),
             f"cut by the user: {report.removed_count} parts, the longest ones:", *map(_change_row, report.removed),
             f"brought back by the user: {report.restored_count} parts, the longest ones:", *map(_change_row, report.restored),
         ]
         return "\n".join(lines)[:LONGEST_ANSWER]
+
+
+    def _get_style_guide_version(self, workspace: Path) -> str:
+        guide = load_style_guide(workspace)
+        return guide.describe() if guide else "there is no copy of the style guide yet"
+
+    def _sync_style_guide(self, workspace: Path, text: str) -> str:
+        return save_style_guide(workspace, text)
 
 
 def _current_plan(video: Video, index: ChunkIndex) -> tuple[int, EditPlan, Footage]:
@@ -218,7 +279,7 @@ def _current_plan(video: Video, index: ChunkIndex) -> tuple[int, EditPlan, Foota
     try:
         path = latest_version(video.plans)
     except PlanError:
-        path = save_new_version(make_plan(index, video.padding), video.plans)
+        path = save_new_version(video.draft(index), video.plans)
     plan = EditPlan.load(path)
     if plan.video_id != index.video_id or plan.recordings != [item.recording for item in index.recordings]:
         raise PlanError("the newest plan was made for other recordings, run the plan command for a new draft")
@@ -326,11 +387,11 @@ def _change_row(change: Change) -> str:
     return f"  {change.recording} {clock(change.start)} {change.end - change.start:.1f}s {change.text}"
 
 
-def _log_path(video: Video) -> Path:
-    return video.workspace / "director_log.jsonl"
+def _log_path(folder: Path) -> Path:
+    return folder / "director_log.jsonl"
 
 
-def _log(video: Video, tool: str, arguments: dict, answer: str) -> None:
+def _log(path: Path, tool: str, arguments: dict, answer: str) -> None:
     received, sent = len(json.dumps(arguments, ensure_ascii=False)), len(answer)
     entry = {
         "schema_version": 1, "time": datetime.now().isoformat(timespec="seconds"), "tool": tool,
@@ -338,8 +399,8 @@ def _log(video: Video, tool: str, arguments: dict, answer: str) -> None:
     }
     # The tool has already done its work here, so a log that cannot be written must not look like a failure.
     with suppress(OSError):
-        video.workspace.mkdir(parents=True, exist_ok=True)
-        with _log_path(video).open("a", encoding="utf-8") as file:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as file:
             file.write(json.dumps(entry) + "\n")
 
 
@@ -347,7 +408,7 @@ def _tokens_so_far(video: Video) -> int:
     """Lines that an interrupted run left damaged are not counted."""
     total = 0
     with suppress(OSError):
-        for line in _log_path(video).read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in _log_path(video.workspace).read_text(encoding="utf-8", errors="replace").splitlines():
             with suppress(ValueError, LookupError, TypeError):
                 total += int(json.loads(line)["tokens"])
     return total

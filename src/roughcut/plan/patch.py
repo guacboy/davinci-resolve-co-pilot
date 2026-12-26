@@ -1,18 +1,21 @@
 """Turn the director's decisions about blocks into kept source ranges."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TypeVar
 
 from pydantic import Field, ValidationError
 
 from roughcut.intervals import Interval, merge, subtract
 from roughcut.plan.blocks import Block, in_chapter
+from roughcut.plan.layout import TOUCHING, Layout
 from roughcut.planners.silence_baseline import MIN_CUT_SECONDS
 from roughcut.schemas.base import Record
 from roughcut.schemas.chunk_index import Chapter
 from roughcut.schemas.edit_plan import REASON, Edit, Keep, Marker
 
 LONGEST_NAME = 40  # characters of an ID that are repeated in a problem
-TOUCHING = 0.001  # seconds. Ranges this close are one range.
+Found = TypeVar("Found")
 
 
 class EditRequest(Record):
@@ -45,27 +48,29 @@ class Footage:
 
 def read_edits(entries: list[dict], footage: Footage) -> tuple[dict[str, Edit | None], list[str]]:
     """Return the edits by block ID and one problem per entry that cannot be used. None means back to the draft."""
-    edits: dict[str, Edit | None] = {}
-    problems = []
-    for number, entry in enumerate(entries):
-        try:
-            request = EditRequest.model_validate(entry)
-            edits |= _expand(request, footage)
-        except ValueError as error:
-            problems.append(f"{_name(entry, 'edits', number)}: {_explain(error)}")
-    return edits, problems
+    expanded, problems = read_entries(entries, "edits", lambda entry: _expand(EditRequest.model_validate(entry), footage))
+    return {name: edit for group in expanded for name, edit in group.items()}, problems
 
 
 def read_markers(entries: list[dict], footage: Footage) -> tuple[list[MarkerRequest], list[str]]:
-    markers, problems = [], []
+    def read(entry: object) -> MarkerRequest:
+        request = MarkerRequest.model_validate(entry)
+        find_block(request.id, footage)
+        return request
+
+    return read_entries(entries, "markers", read)
+
+
+def read_entries(entries: list, group: str, read: Callable[[object], Found]) -> tuple[list[Found], list[str]]:
+    """Read every entry of a patch, with one problem per entry that cannot be used."""
+    found, problems = [], []
     for number, entry in enumerate(entries):
         try:
-            request = MarkerRequest.model_validate(entry)
-            _find(request.id, footage)
-            markers.append(request)
+            found.append(read(entry))
         except ValueError as error:
-            problems.append(f"{_name(entry, 'markers', number)}: {_explain(error)}")
-    return markers, problems
+            name = str(entry["id"])[:LONGEST_NAME] if isinstance(entry, dict) and entry.get("id") else f"{group}[{number}]"
+            problems.append(f"{name}: {_explain(error)}")
+    return found, problems
 
 
 def apply_edits(draft: list[Keep], edits: list[Edit], footage: Footage) -> list[Keep]:
@@ -100,11 +105,13 @@ def apply_edits(draft: list[Keep], edits: list[Edit], footage: Footage) -> list[
 def place_marker(name: str, kind: str, note: str, keep: list[Keep], footage: Footage) -> Marker:
     """Put the marker on the first kept moment of its block. The validator reports it when there is none."""
     block = footage.blocks[name]
-    kept = (
-        max(item.start, block.anchor) for item in keep
-        if item.recording == block.recording and min(item.end, block.end) - max(item.start, block.anchor) > TOUCHING
-    )
-    return Marker(id=name, kind=kind, note=note, recording=block.recording, at=round(next(kept, block.anchor), 6))
+    return Marker(id=name, kind=kind, note=note, recording=block.recording, at=first_moment(block, Layout(keep)))
+
+
+def first_moment(block: Block, layout: Layout) -> float:
+    """Where the block begins to be visible, or where it would when it is cut."""
+    kept = layout.first_moment(block.recording, block.anchor, block.end)
+    return round(block.anchor if kept is None else kept, 6)
 
 
 def _expand(request: EditRequest, footage: Footage) -> dict[str, Edit | None]:
@@ -113,14 +120,14 @@ def _expand(request: EditRequest, footage: Footage) -> dict[str, Edit | None]:
             raise ValueError("a chapter cannot be combined with to")
         chosen = [block for block in footage.blocks.values() if in_chapter(block, footage.chapters[request.id])]
     elif request.to:
-        first, last = _find(request.id, footage), _find(request.to, footage)
+        first, last = find_block(request.id, footage), find_block(request.to, footage)
         names = list(footage.blocks)
         start, stop = names.index(first.id), names.index(last.id)
         if first.recording != last.recording or stop < start:
             raise ValueError(f"{request.to[:LONGEST_NAME]} does not come after it in the same recording")
         chosen = [footage.blocks[name] for name in names[start:stop + 1]]
     else:
-        chosen = [_find(request.id, footage)]
+        chosen = [find_block(request.id, footage)]
 
     if request.action != "trim" and (request.text is not None or request.start or request.end):
         raise ValueError("text, start and end only work with trim")
@@ -143,7 +150,7 @@ def _expand(request: EditRequest, footage: Footage) -> dict[str, Edit | None]:
     }
 
 
-def _find(name: str, footage: Footage) -> Block:
+def find_block(name: str, footage: Footage) -> Block:
     if name in footage.blocks:
         return footage.blocks[name]
     if name.startswith(("seg_", "gap_")):
@@ -164,7 +171,7 @@ def _trimmed(block: Block, edit: Edit, padding: float) -> list[Interval]:
 
     words = block.words
     if edit.text is not None:
-        first, last = _find_words(edit.text, [word.text for word in words])
+        first, last = find_words(edit.text, [word.text for word in words])
     else:
         # A word stays when its middle does.
         begin, finish = words[0].start + edit.start, words[-1].end - edit.end
@@ -184,7 +191,7 @@ def _trimmed(block: Block, edit: Edit, padding: float) -> list[Interval]:
     return parts
 
 
-def _find_words(text: str, words: list[str]) -> tuple[int, int]:
+def find_words(text: str, words: list[str]) -> tuple[int, int]:
     # Punctuation can be a word of its own, so positions refer to the words with letters or digits.
     wanted = [plain for plain in map(_plain, text.split()) if plain]
     numbers = [number for number, word in enumerate(words) if _plain(word)]
@@ -200,10 +207,6 @@ def _find_words(text: str, words: list[str]) -> tuple[int, int]:
 def _plain(word: str) -> str:
     """Only letters and digits, because directors write other quotes and dashes than the transcript."""
     return "".join(filter(str.isalnum, word.lower()))
-
-
-def _name(entry: object, group: str, number: int) -> str:
-    return str(entry["id"])[:LONGEST_NAME] if isinstance(entry, dict) and entry.get("id") else f"{group}[{number}]"
 
 
 def _explain(error: ValueError) -> str:

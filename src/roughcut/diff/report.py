@@ -2,6 +2,8 @@
 
 from collections import Counter
 
+from roughcut.diff.additions import compare_scripts, compare_sounds
+from roughcut.diff.suggestions import suggest
 from roughcut.intervals import Interval, merge, subtract
 from roughcut.plan.spans import plan_spans
 from roughcut.schemas.chunk_index import ChunkIndex, Segment
@@ -46,6 +48,8 @@ def compare(plan: EditPlan, plan_name: str, final: FinalCut, index: ChunkIndex) 
     both = planned_seconds - sum(change.end - change.start for change in removed)
     # The picture and the linked sound of one clip start together and count once.
     added = {(clip.kind, clip.name, clip.start) for clip in final.clips if clip.kind not in NOT_ADDED}
+    sounds = compare_sounds(plan.sfx, final.clips)
+    scripts, unscripted = compare_scripts(plan, final.voiceovers, final.clips)
     positions = list(rates)
     order = [(positions.index(item.recording), item.start) for item in final.shown]
     return DiffReport(
@@ -65,6 +69,11 @@ def compare(plan: EditPlan, plan_name: str, final: FinalCut, index: ChunkIndex) 
         reordered=order != sorted(order),
         repeated_count=len(final.repeated),
         added=dict(Counter(kind for kind, _, _ in added)),
+        sound_counts=dict(Counter(sound.change for sound in sounds)),
+        sounds=[sound for sound in sounds if sound.change != "kept"][:MAX_CHANGES],
+        scripts=scripts,
+        unscripted_voiceovers=unscripted,
+        suggestions=suggest(plan, removed, restored, segments, sounds, scripts),
     )
 
 

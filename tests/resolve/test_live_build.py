@@ -1,5 +1,6 @@
 """Build timelines in the running Resolve. Only runs with ROUGHCUT_RESOLVE_TESTS=1."""
 
+import subprocess
 import zipfile
 
 import pytest
@@ -7,9 +8,10 @@ from scratch import SCRATCH, live
 
 from roughcut.errors import BuildError, RecordingError
 from roughcut.media.probe import probe_recording
-from roughcut.plan.spans import Span
+from roughcut.plan.sounds import place_sounds
+from roughcut.plan.spans import Pin, Span
 from roughcut.resolve.build_timeline import build_timeline
-from roughcut.schemas.edit_plan import Marker
+from roughcut.schemas.edit_plan import Marker, Sfx
 
 pytestmark = live
 
@@ -111,3 +113,61 @@ def test_backup_holds_work_that_was_not_saved_yet(resolve, recordings, tmp_path)
 
     assert backed_up("saved", "SAVED_WORK"), "the name is not readable in a .drp, so this test proves nothing"
     assert backed_up("unsaved", "UNSAVED_WORK")
+
+
+SOUNDS = {"stereo.wav": (1.0, 48000, 2), "mono.wav": (0.5, 44100, 1), "short.wav": (0.02, 48000, 1), "long.mp3": (9.0, 48000, 2)}
+
+
+@pytest.fixture(scope="module")
+def library(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("live sounds")
+    for name, (seconds, rate, channels) in SOUNDS.items():
+        source = f"sine=frequency=440:sample_rate={rate}:duration={seconds}"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", source, "-ac", str(channels), str(folder / name)], check=True)
+    return folder
+
+
+def sounds_at(spans, library, *wanted: tuple[str, float]):
+    sfx = [Sfx(id="rec01_seg_0001", file=file, reason="test", recording="rec01", at=at) for file, at in wanted]
+    return place_sounds(sfx, spans, {name: seconds for name, (seconds, _, _) in SOUNDS.items()}, library)
+
+
+def test_sounds_on_their_tracks(resolve, recordings, library, tmp_path):
+    """Three at once, one that is free again on the first track, one frame of a long one, and an empty music track at the end."""
+    spans = [Span(recordings[0], 0, 240)]
+    wanted = [("stereo.wav", 0.0), ("mono.wav", 0.5), ("stereo.wav", 0.75), ("short.wav", 1.5), ("long.mp3", 3.0), ("long.mp3", 239 / 60)]
+    build_timeline(resolve, SCRATCH, "live sounds", spans, tmp_path, sounds=sounds_at(spans, library, *wanted))
+    timeline = resolve.GetProjectManager().GetCurrentProject().GetCurrentTimeline()
+    names = [timeline.GetTrackName("audio", track) for track in range(1, timeline.GetTrackCount("audio") + 1)]
+    assert names == ["Backup mix", "Mic", "Game", "SFX", "SFX 2", "SFX 3", "Music"]
+    found = [[(start - 216000, end - start) for start, end in placed(timeline, "audio", track)] for track in range(4, 8)]
+    starts = [[start for start, _ in track] for track in found]
+    assert starts == [[0, 90, 180], [30, 239], [45], []]
+    for (start, length), wanted_length in zip([*found[0], *found[1], *found[2]], (60, 1, 60, 30, 1, 60)):
+        assert wanted_length <= length <= wanted_length + 2, f"the sound at frame {start} has {length} frames"
+    # A sound cannot be shorter than one frame of the project, which has 24 fps here.
+    assert timeline.GetEndFrame() <= 216241
+
+
+def test_sound_with_marks_in_the_media_pool(resolve, recordings, library, tmp_path):
+    """Editors set in and out points there while they listen. The plan means the whole sound."""
+    spans = [Span(recordings[0], 0, 240)]
+    sounds = sounds_at(spans, library, ("stereo.wav", 0.5))
+    build_timeline(resolve, SCRATCH, "live marks", spans, tmp_path, sounds=sounds)
+    project = resolve.GetProjectManager().GetCurrentProject()
+    clip = project.GetCurrentTimeline().GetItemListInTrack("audio", 4)[0].GetMediaPoolItem()
+    assert clip.SetMarkInOut(6, 12, "all")
+    try:
+        build_timeline(resolve, SCRATCH, "live marks", spans, tmp_path, sounds=sounds)
+        start, end = placed(project.GetCurrentTimeline(), "audio", 4)[0]
+        assert (start, 60 <= end - start <= 62) == (216030, True)
+    finally:
+        clip.ClearMarkInOut("all")
+
+
+def test_longest_script_fits_in_its_marker(resolve, recordings, tmp_path):
+    """800 characters and ten block IDs for the cold open."""
+    note = "\u00e9\U0001f3ae" * 400 + "\nCold open ideas: " + ", ".join(["rec01_gap_0001_10"] * 10)
+    build_timeline(resolve, SCRATCH, "live script", [Span(recordings[0], 0, 60)], tmp_path, [Pin("intro", "intro", note, "rec01", 0.0)])
+    markers = resolve.GetProjectManager().GetCurrentProject().GetCurrentTimeline().GetMarkers()
+    assert [marker["note"] for marker in markers.values()] == [note]

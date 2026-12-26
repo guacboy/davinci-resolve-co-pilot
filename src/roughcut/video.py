@@ -5,19 +5,24 @@ from pathlib import Path
 
 from roughcut.config import Config, Project
 from roughcut.errors import PlanError, ResolveUnavailable
+from roughcut.ingest.library import scan_library
 from roughcut.intervals import Interval, subtract
 from roughcut.media.probe import probe_recording
 from roughcut.plan.blocks import Block, make_blocks
 from roughcut.plan.patch import Footage
-from roughcut.plan.spans import plan_spans
+from roughcut.plan.scripts import scripts_page
+from roughcut.plan.sounds import place_sounds
+from roughcut.plan.spans import Span, plan_pins, plan_spans
 from roughcut.plan.store import latest_version
 from roughcut.plan.validate import validate_plan
-from roughcut.planners.silence_baseline import MIN_CUT_SECONDS, keep_ranges
+from roughcut.planners.silence_baseline import MIN_CUT_SECONDS, keep_ranges, make_plan
 from roughcut.resolve.build_timeline import build_timeline
 from roughcut.resolve.otio import write_otio
 from roughcut.schemas.chunk_index import ChunkIndex, RecordingIndex, Transcript, Word
 from roughcut.schemas.edit_plan import EditPlan
 from roughcut.schemas.recording import Recording
+from roughcut.schemas.sound_library import SoundLibrary
+from roughcut.style_guide import style_guide_version
 
 
 class Video:
@@ -31,19 +36,35 @@ class Video:
         self.plans = self.workspace / "plans"
         self.padding = config.dead_air.padding_ms / 1000
 
+    def sfx_library(self) -> SoundLibrary:
+        """All sound effects, with files that were added since the last call."""
+        return scan_sounds(self.config, "sfx")[0]
+
+    def sfx_seconds(self, edit_plan: EditPlan) -> dict[str, float]:
+        """Length of each sound effect by name. Plans without any do not need the folder."""
+        return {sound.name: sound.duration for sound in self.sfx_library().sounds} if edit_plan.sfx else {}
+
     def load_index(self) -> ChunkIndex:
         if not self.index_path.exists():
             raise PlanError(f"{self.index_path} does not exist, run the ingest command first")
         return ChunkIndex.load(self.index_path)
 
-    def load_plan(self, path: Path, recordings: list[Recording]) -> EditPlan:
-        """Refuse a plan that is invalid or was made for other files than the ones on disk now."""
+    def draft(self, index: ChunkIndex) -> EditPlan:
+        """The plan of the silence baseline, which directors start from."""
+        return make_plan(index, self.padding).model_copy(update={"style_guide_version": style_guide_version(self.config.workspace_dir)})
+
+    def load_plan(self, path: Path, recordings: list[Recording], needs_sounds: bool = True) -> EditPlan:
+        """Refuse a plan that is invalid or was made for other files than the ones on disk now.
+
+        A finished edit no longer needs the sound effects of its plan.
+        """
         edit_plan = EditPlan.load(path)
         if edit_plan.video_id != self.project.video_id:
             raise PlanError(f"{path} belongs to the video {edit_plan.video_id}")
         if edit_plan.recordings != recordings:
             raise PlanError(f"{path} was made for other recordings, run the plan command again")
-        problems = validate_plan(edit_plan, recordings)
+        library = self.sfx_seconds(edit_plan) if needs_sounds else {sound.file for sound in edit_plan.sfx}
+        problems = validate_plan(edit_plan, recordings, library)
         # The files can change after ingest, and the plan is only right for the ones it was made from.
         problems += [f"{item.path.name}: changed since ingest" for item in recordings if probe_recording(item.path, item.id) != item]
         if problems:
@@ -82,6 +103,12 @@ def _dead_air(item: RecordingIndex, padding: float) -> list[Interval]:
     return subtract([(0.0, duration)], keep_ranges(item.mic_silences, item.game_events, duration, padding, MIN_CUT_SECONDS))
 
 
+def scan_sounds(config: Config, kind: str) -> tuple[SoundLibrary, list[str]]:
+    """Update sfx_library.json or music_library.json. Also returns the files that cannot be used."""
+    folders = {name.removesuffix("_dir"): folder for name, folder in config.library}
+    return scan_library(folders[kind], config.workspace_dir / "library" / f"{kind}_library.json", folders.values())
+
+
 def build_rough_cut(video: Video, plan_path: Path | None, connect: Callable) -> str:
     """Build the newest or the given plan, and say what was made."""
     path = plan_path or latest_version(video.plans)
@@ -90,20 +117,35 @@ def build_rough_cut(video: Video, plan_path: Path | None, connect: Callable) -> 
 
     spans = plan_spans(edit_plan, recordings)
     name = f"{edit_plan.video_id} {path.stem}"
+    pins = plan_pins(edit_plan)
+    sounds = place_sounds(edit_plan.sfx, spans, video.sfx_seconds(edit_plan), video.config.library.sfx_dir)
+    scripts = _write_scripts(video, edit_plan, path.name, spans)
     try:
         resolve = connect()
     except ResolveUnavailable as error:
         fallback = video.workspace / f"{path.stem}.otio"
-        write_otio(fallback, name, spans, edit_plan.markers)
+        write_otio(fallback, name, spans, pins, sounds)
         return (
             f"{error}\nwrote {fallback} instead\n"
-            f"import it with File > Import > Timeline, into a project set to {spans[0].recording.rate_name} fps"
+            f"import it with File > Import > Timeline, into a project set to {spans[0].recording.rate_name} fps{scripts}"
         )
     built = build_timeline(
-        resolve, video.project.resolve_project_name, name, spans, video.workspace / "backups", edit_plan.markers,
+        resolve, video.project.resolve_project_name, name, spans, video.workspace / "backups", pins, sounds,
     )
-    markers = f" and {len(edit_plan.markers)} markers" if edit_plan.markers else ""
-    return f"built the timeline {built} with {len(spans)} cuts{markers}"
+    *others, last = [f"{len(items)} {name}{'s' if len(items) > 1 else ''}" for items, name in ((spans, "cut"), (sounds, "sound effect"), (pins, "marker")) if items]
+    return f"built the timeline {built} with {' and '.join([', '.join(others), last] if others else [last])}{scripts}"
+
+
+def _write_scripts(video: Video, edit_plan: EditPlan, plan_name: str, spans: list[Span]) -> str:
+    """Also replaces the scripts of an earlier plan when this one has none."""
+    path = video.workspace / "voiceover_scripts.md"
+    has_scripts = bool(edit_plan.intro or edit_plan.voiceovers)
+    if has_scripts or path.exists():
+        try:
+            path.write_text(scripts_page(edit_plan, plan_name, spans), encoding="utf-8")
+        except OSError as error:
+            return f"\nwarning: the scripts are only in the markers, because {path} cannot be written ({error.strerror})"
+    return f"\nscripts to record: {path}" if has_scripts else ""
 
 
 def clock(seconds: float) -> str:

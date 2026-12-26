@@ -17,6 +17,14 @@ class PlanError(RoughcutError):
     """An edit plan or chunk index is missing or invalid."""
 
 
+class LibraryError(RoughcutError):
+    """The sound effects or music folder cannot be listed."""
+
+
+class StyleGuideError(RoughcutError):
+    """The style guide snapshot is missing or was not accepted."""
+
+
 class SummaryError(RoughcutError):
     """The local model cannot write chapter summaries."""
 

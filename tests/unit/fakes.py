@@ -164,6 +164,7 @@ class FakeResolve:
         self.root = FakeFolder()
         self.refused_rates: tuple[str, ...] = ()
         self.fps: dict[str, str] = {}  # by file name, 60 when missing
+        self.sound_seconds: dict[str, float] = {}  # by file name, 1 when missing
         self.after_append = lambda timeline: None  # a test can damage the result here
         self.log: list[str] = []
 
@@ -218,12 +219,16 @@ class FakeResolve:
 
     def ImportMedia(self, paths):
         self.log.append("import")
+        if any(path.endswith(".ogg") for path in paths):
+            return []
         clips = [FakeClip(path, self.fps.get(os.path.basename(path), "60")) for path in paths]
         self.root.clips += clips
         return clips
 
     def AppendToTimeline(self, spans):
         timeline = self.current
+        if spans[0].get("mediaType") == 2:
+            return [self._append_sound(timeline, span) for span in spans]
         position = timeline.GetStartFrame()
         timeline.tracks["audio"] = {number: [] for number in (1, 2, 3)}
         for span in spans:
@@ -235,3 +240,15 @@ class FakeResolve:
             position += length
         self.after_append(timeline)
         return list(timeline.tracks["video"][1])
+
+    def _append_sound(self, timeline, span):
+        """The range counts at the rate of the clip. A sound cuts off an earlier one that still plays on its track."""
+        clip, rate = span["mediaPoolItem"], float(timeline.settings["timelineFrameRate"])
+        whole = self.sound_seconds.get(os.path.basename(clip.GetClipProperty("File Path")), 1)
+        seconds = (span["endFrame"] - span["startFrame"]) / float(clip.GetClipProperty("FPS")) if "endFrame" in span else whole
+        start, track = span["recordFrame"], timeline.tracks["audio"][span["trackIndex"]]
+        for item in track:
+            if item.start < start < item.end:
+                item.end = start
+        track.append(FakeItem(start, start + round(seconds * rate), clip=clip, kind="audio"))
+        return track[-1]

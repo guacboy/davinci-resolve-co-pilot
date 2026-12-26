@@ -2,10 +2,12 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from itertools import count
+from fractions import Fraction
+from itertools import accumulate, count
 from math import ceil
+from typing import Protocol
 
-from roughcut.schemas.edit_plan import EditPlan, Keep, Marker
+from roughcut.schemas.edit_plan import EditPlan, Keep
 from roughcut.schemas.recording import Recording
 from roughcut.timebase import seconds_to_frame
 
@@ -19,6 +21,38 @@ class Span:
     end_frame: int
 
 
+class Placed(Protocol):
+    """Anything in a plan that sits at one moment of a recording."""
+
+    recording: str
+    at: float  # source seconds
+
+
+@dataclass(frozen=True)
+class Pin:
+    """What becomes a marker on the timeline."""
+
+    id: str
+    kind: str
+    note: str
+    recording: str
+    at: float
+
+
+def plan_pins(plan: EditPlan) -> list[Pin]:
+    """The scripts and ideas of a plan. The intro comes first, so it gets the first frame."""
+    pins = []
+    if plan.intro:
+        teaser = f"\nCold open ideas: {', '.join(plan.intro.cold_open)}" if plan.intro.cold_open else ""
+        pins.append(Pin("intro", "intro", plan.intro.text + teaser, plan.keep[0].recording, plan.keep[0].start))
+    pins += [Pin(item.id, item.kind, item.note, item.recording, item.at) for item in plan.markers]
+    pins += [
+        Pin(item.id, "voiceover", f"{item.purpose}, about {item.seconds:.0f} s: {item.text}", item.recording, item.at)
+        for item in plan.voiceovers
+    ]
+    return pins
+
+
 def keep_span(keep: Keep, recording: Recording) -> Span:
     return Span(recording, seconds_to_frame(keep.start, recording.frame_rate), seconds_to_frame(keep.end, recording.frame_rate))
 
@@ -29,7 +63,7 @@ def plan_spans(plan: EditPlan, recordings: list[Recording]) -> list[Span]:
     return [keep_span(keep, by_id[keep.recording]) for keep in plan.keep]
 
 
-def marker_span(marker: Marker, spans: list[Span]) -> tuple[int, int] | None:
+def marker_span(marker: Placed, spans: list[Span]) -> tuple[int, int] | None:
     """Position of the span that shows the marker, and how many source frames into it. None when that part is cut."""
     for number, span in enumerate(spans):
         if span.recording.id == marker.recording:
@@ -39,15 +73,30 @@ def marker_span(marker: Marker, spans: list[Span]) -> tuple[int, int] | None:
     return None
 
 
-def marker_frames(markers: Sequence[Marker], spans: list[Span]) -> list[int]:
-    """Timeline frames of the markers, counted from the start. Resolve allows one marker per frame, so others move on."""
+def _span_edges(spans: list[Span]) -> list[Fraction]:
+    """Where each span starts on the timeline, and where the last one ends."""
     rate = spans[0].recording.frame_rate
-    lengths = [(span.end_frame - span.start_frame) * rate / span.recording.frame_rate for span in spans]
+    lengths = ((span.end_frame - span.start_frame) * rate / span.recording.frame_rate for span in spans)
+    return list(accumulate(lengths, initial=Fraction(0)))
+
+
+def timeline_length(spans: list[Span]) -> int:
+    return ceil(_span_edges(spans)[-1])
+
+
+def timeline_frames(items: Sequence[Placed], spans: list[Span]) -> list[int]:
+    """Frames counted from the start of the timeline. Every item has to be on a kept moment."""
+    rate, edges = spans[0].recording.frame_rate, _span_edges(spans)
+    found = (marker_span(item, spans) for item in items)
+    return [round(edges[number] + offset * rate / spans[number].recording.frame_rate) for number, offset in found]
+
+
+def marker_frames(markers: Sequence[Placed], spans: list[Span]) -> list[int]:
+    """Timeline frames of the markers. Resolve allows one marker per frame, so others move on."""
+    length = timeline_length(spans)
     frames: list[int] = []
-    for marker in markers:
-        number, offset = marker_span(marker, spans)
-        frame = round(sum(lengths[:number]) + offset * rate / spans[number].recording.frame_rate)
+    for frame in timeline_frames(markers, spans):
         # A marker past the last frame would be hidden, so at the end the search goes back instead.
-        after = next((free for free in range(frame, ceil(sum(lengths))) if free not in frames), None)
+        after = next((free for free in range(frame, length) if free not in frames), None)
         frames.append(after if after is not None else next(free for free in count(frame, -1) if free not in frames))
     return frames

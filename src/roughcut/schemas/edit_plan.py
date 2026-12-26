@@ -46,6 +46,40 @@ class Marker(Record):
     at: float  # source seconds
 
 
+class Sfx(Record):
+    """A sound effect that starts at a moment of a block. The words and seconds say how the moment was found."""
+
+    id: str = Field(pattern=BLOCK_ID)
+    file: str  # name in the sound effects library
+    reason: str = Field(pattern=REASON)
+    after: str | None = None  # words of the sentence it follows
+    seconds: float = Field(0.0, ge=0)
+    recording: str
+    at: float  # source seconds
+
+
+class Intro(Record):
+    """A script for the user to record. The blocks are ideas for a teaser before or under it."""
+
+    text: str = Field(min_length=1, max_length=800)
+    cold_open: list[str] = []
+    seconds: float  # estimated length
+
+
+class Voiceover(Record):
+    """A script for the user to record, over a block (up to the block in to) or after it."""
+
+    id: str = Field(pattern=BLOCK_ID)
+    to: str | None = Field(None, pattern=BLOCK_ID)
+    place: Literal["over", "after"]
+    purpose: Literal["skip_bridge", "context", "pacing", "other"]
+    text: str = Field(min_length=1, max_length=500)
+    recording: str
+    at: float  # source seconds
+    seconds: float  # estimated length
+    room: float  # seconds on the timeline until other words or the next voiceover
+
+
 class EditPlan(StoredRecord):
     schema_version: Literal[1] = 1
     video_id: str
@@ -60,4 +94,7 @@ class EditPlan(StoredRecord):
     segments_version: str | None = None  # fingerprint of the sentences the IDs refer to
     edits: list[Edit] = []
     markers: list[Marker] = []
+    sfx: list[Sfx] = []
+    intro: Intro | None = None
+    voiceovers: list[Voiceover] = []
     notes: list[str] = []

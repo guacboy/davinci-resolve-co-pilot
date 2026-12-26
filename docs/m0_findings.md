@@ -104,6 +104,16 @@ Appending 400 cuts took 11.6 s with every position exact, and reading them back 
 - `GetProperties` returns nothing for a timeline that is not the open one.
 - Reading 500 cuts with their sound took 6 s.
 
+## Added in milestone 4b
+
+- Resolve imports `.wav`, `.mp3`, `.flac`, `.m4a`, `.aac`, `.aif` and `.aiff`, also with cover art. It refuses `.ogg`,
+  `.opus`, `.wma`, `.mka` and `.webm`.
+- `startFrame` and `endFrame` of a sound file count at the rate of the project, also in a timeline with another rate.
+  `recordFrame` counts at the rate of the timeline.
+- A sound placed without a range can be a frame or two longer than its file says.
+- A marker note with 800 characters is kept completely.
+- `.otio` import places sound files with gaps between them correctly.
+
 ## Still open
 
 - Real OBS files: codec (HEVC or AV1), long duration and actual audio layout.

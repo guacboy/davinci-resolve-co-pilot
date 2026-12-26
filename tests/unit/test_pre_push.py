@@ -137,6 +137,18 @@ def test_failing_pytest_blocks_push(repo, test_code, message):
     repo.assert_blocked(message)
 
 
+@pytest.mark.parametrize(("test_code", "message"), [
+    pytest.param("def test_bad():\n    assert 1 == 2\n", "1 failed", id="failing test"),
+    pytest.param("import module_that_does_not_exist\n", "ModuleNotFoundError", id="collection error"),
+    pytest.param("import os\n\n\ndef test_bad():\n    os._exit(3)\n", "failed to push", id="crash"),
+])
+def test_one_bad_file_among_good_unit_tests_blocks_push(repo, test_code, message):
+    """These run next to each other, so the result of one must not hide the others."""
+    good = {f"tests/unit/test_{name}.py": "def test_ok():\n    pass\n" for name in ("a", "z")}
+    repo.commit(good | {"tests/unit/deep/test_my file.py": test_code, "tests/unit/test_none.py": ""})
+    repo.assert_blocked(message)
+
+
 def test_leftover_tests_folder_does_not_block_push(repo):
     """Switching to a branch without tests leaves tests/__pycache__ behind."""
     repo.write({"tests/__pycache__/test_old.cpython-312.pyc": ""})

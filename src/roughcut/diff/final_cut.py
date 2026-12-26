@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
-from roughcut.diff.classify import classify, path_key
+from roughcut.diff.classify import classify, library_name, path_key
 from roughcut.errors import DiffError
 from roughcut.intervals import merge, subtract
 from roughcut.resolve.read_timeline import FinishedTimeline, Piece
@@ -128,6 +128,7 @@ def _clip(piece: Piece, recording: Recording | None, folders: dict[Path, ClipKin
         media=piece.media,
         track=piece.track,
         name=piece.name,
+        file=library_name(piece.path, folders) if is_media and not recording else None,
         start=float(piece.start / rate),
         end=float(piece.end / rate),
         source=_range(recording, _frames(piece, recording)) if recording else None,
