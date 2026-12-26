@@ -105,8 +105,16 @@ def _dead_air(item: RecordingIndex, padding: float) -> list[Interval]:
 
 def scan_sounds(config: Config, kind: str) -> tuple[SoundLibrary, list[str]]:
     """Update sfx_library.json or music_library.json. Also returns the files that cannot be used."""
-    folders = {name.removesuffix("_dir"): folder for name, folder in config.library}
-    return scan_library(folders[kind], config.workspace_dir / "library" / f"{kind}_library.json", folders.values())
+    folders = sound_folders(config)
+    return scan_library(folders[kind], sound_list(config, kind), folders.values())
+
+
+def sound_folders(config: Config) -> dict[str, Path]:
+    return {name.removesuffix("_dir"): folder for name, folder in config.library}
+
+
+def sound_list(config: Config, kind: str) -> Path:
+    return config.workspace_dir / "library" / f"{kind}_library.json"
 
 
 def build_rough_cut(video: Video, plan_path: Path | None, connect: Callable) -> str:

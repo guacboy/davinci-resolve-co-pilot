@@ -3,6 +3,8 @@
 import json
 import os
 import shutil
+import sys
+import types
 
 import pytest
 import yaml
@@ -14,6 +16,7 @@ from roughcut import cli
 from roughcut.errors import ResolveUnavailable
 from roughcut.plan.store import save_new_version
 from roughcut.schemas.edit_plan import EditPlan, Sfx
+from roughcut.schemas.sound_library import SoundLibrary
 
 TONE = "0.2*sin(2*PI*440*t)"
 FIRST, SECOND = "2026-01-01 10-00-00.mkv", "2026-01-01 11-00-00.mkv"
@@ -306,10 +309,65 @@ def test_voiceovers_are_transcribed_once(run, resolve, workspace, tmp_path, monk
     assert (report["unscripted_voiceovers"], heard.calls) == (1, 1)
 
 
-def test_library_command_needs_no_video(run, with_sound, tmp_path, capsys):
+@pytest.fixture
+def library(with_sound, tmp_path, monkeypatch, capsys):
+    """Run the library command with a fake instead of the model. Returns the exit code and the text."""
+    def run_library(load=object, suggest=lambda *_: []):
+        module = types.ModuleType("roughcut.ingest.sound_tags")
+        module.Listener, module.add_suggestions = load, suggest
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+        capsys.readouterr()
+        code = cli.main(["library", "--config", str(tmp_path / "config.yaml")])
+        return code, "".join(capsys.readouterr())
+
+    return run_library
+
+
+def test_library_command_needs_no_video(library, with_sound, tmp_path):
     (with_sound.parent / "meme.ogg").write_bytes(b"")
-    capsys.readouterr()
+    loaded = []
+
+    def suggest(path, folder, kind, load):
+        load()
+        listed = SoundLibrary.load(path)
+        SoundLibrary(sounds=[sound.model_copy(update={"suggestion": "pop"}) for sound in listed.sounds]).save(path)
+        return [f"{kind} from {folder.name}: cannot be decoded"]
+
+    code, out = library(lambda: loaded.append(1), suggest)
+    assert code == 0
+    assert "warning: meme.ogg: Resolve cannot import .ogg" in out
+    assert "warning: sfx from sfx: cannot be decoded" in out and "warning: music from music: cannot be decoded" in out
+    assert "1 sound effects, 0 with your tag, 1 with a suggested one" in out and "0 music files, 0 with your tag, 0 with" in out
+    assert loaded == [1]  # one model for both lists
+
+
+@pytest.mark.parametrize(("tag", "counts"), [(None, "0 with your tag, 1 with"), ("mine", "1 with your tag, 0 with"), ("", "0 with your tag, 0 with")])
+def test_library_command_counts_only_suggestions_that_are_used(library, tag, counts):
+    def suggest(path, _folder, _kind, _load):
+        sounds = SoundLibrary.load(path).sounds
+        SoundLibrary(sounds=[sound.model_copy(update={"suggestion": "pop", "tag": tag}) for sound in sounds]).save(path)
+        return []
+
+    assert f"1 sound effects, {counts} a suggested one" in library(suggest=suggest)[1]
+
+
+@pytest.mark.parametrize("missing", ["torch", "transformers"])
+def test_library_command_without_the_optional_packages(run, with_sound, tmp_path, monkeypatch, capsys, missing):
+    monkeypatch.delitem(sys.modules, "roughcut.ingest.sound_tags", raising=False)
+    monkeypatch.setitem(sys.modules, "torch", types.ModuleType("torch"))
+    monkeypatch.setitem(sys.modules, missing, None)
     assert cli.main(["library", "--config", str(tmp_path / "config.yaml")]) == 0
     out = capsys.readouterr().out
-    assert "warning: meme.ogg: Resolve cannot import .ogg" in out
-    assert "1 sound effects, 0 with a tag" in out and "0 music files" in out
+    assert f"because {missing} is missing. README.md says how to install it" in out
+    assert "1 sound effects, 0 with your tag, 0 with a suggested one" in out and "0 music files" in out
+
+
+def test_library_command_when_the_model_cannot_be_downloaded(library, tmp_path):
+    """transformers raises OSError without internet. The lists do not need the model."""
+    def offline():
+        raise OSError("We couldn't connect to 'https://huggingface.co'")
+
+    code, out = library(offline, lambda path, folder, kind, load: load())
+    assert code == 0
+    assert out.count("warning: no tags are suggested: We couldn't connect to 'https://huggingface.co'") == 1
+    assert sorted(path.name for path in (tmp_path / "work" / "library").iterdir()) == ["music_library.json", "sfx_library.json"]

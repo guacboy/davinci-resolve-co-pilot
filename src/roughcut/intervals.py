@@ -18,6 +18,11 @@ def merge(ranges: Iterable[Interval], gap: float = 0.0) -> list[Interval]:
     return merged
 
 
+def overlap(ranges: Iterable[Interval], start: float, end: float) -> float:
+    """Seconds of start to end that the ranges cover. They must not overlap each other."""
+    return sum(max(min(right, end) - max(left, start), 0.0) for left, right in ranges)
+
+
 def subtract(ranges: Iterable[Interval], holes: Iterable[Interval]) -> list[Interval]:
     """Return the parts of ranges that no hole covers."""
     left: list[Interval] = []

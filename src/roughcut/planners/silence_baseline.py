@@ -6,6 +6,7 @@ from roughcut.intervals import Interval, subtract
 from roughcut.schemas.chunk_index import ChunkIndex
 from roughcut.schemas.edit_plan import EditPlan, Keep, Planner
 
+NAME = "silence_baseline"
 MIN_CUT_SECONDS = 0.2  # a shorter jump looks like a glitch
 
 
@@ -36,6 +37,6 @@ def make_plan(index: ChunkIndex, padding: float) -> EditPlan:
         for start, end in keep_ranges(item.mic_silences, item.game_events, item.recording.duration, padding, MIN_CUT_SECONDS)
     ]
     return EditPlan(
-        video_id=index.video_id, planner=Planner(name="silence_baseline"),
+        video_id=index.video_id, planner=Planner(name=NAME),
         recordings=[item.recording for item in index.recordings], keep=keep, padding=padding,
     )

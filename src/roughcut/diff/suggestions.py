@@ -44,7 +44,7 @@ def suggest(
     for file, count in Counter(sound.file for sound in sounds if sound.change in ("added", "replaced")).most_common(2):
         if count >= REPEATED:
             lines.append(f"You added {file} {count} times yourself. Name it as a favorite?")
-    rewritten = [script.rewritten for script in scripts if script.recorded]
+    rewritten = [script.rewritten for script in scripts if script.rewritten is not None]
     if len(rewritten) >= REPEATED and sum(rewritten) / len(rewritten) > MOSTLY:
         lines.append(f"You rewrote {sum(rewritten) / len(rewritten):.0%} of the words in the scripts. Add an example of how you would say it?")
     unused = sum(not script.recorded for script in scripts)

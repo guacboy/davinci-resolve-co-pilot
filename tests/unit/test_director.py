@@ -25,6 +25,7 @@ from roughcut.mcp_server.director import LONGEST_ANSWER, Director
 from roughcut.mcp_server.server import make_server
 from roughcut.schemas.chunk_index import ChunkIndex, RecordingIndex, Transcript, Word
 from roughcut.schemas.edit_plan import EditPlan
+from roughcut.schemas.sound_library import SoundLibrary
 from roughcut.video import Video
 
 LINES = [*say("First we go left.", 1), *say("Then it explodes.", 12), *say("Game over.", 80)]
@@ -34,15 +35,15 @@ CUT_FIRST = {"id": "rec01_seg_0001", "action": "cut", "reason": "off_topic"}
 class Desk:
     """A video that was ingested, with the files a user has, and a director for it."""
 
-    def __init__(self, folder, new_recording):
-        self.folder, self.new_recording = folder, new_recording
+    def __init__(self, folder, new_recording, name="my-video"):
+        self.folder, self.new_recording, self.name = folder, new_recording, name
         self.config = folder / "config.yaml"
-        self.project = folder / "projects" / "my-video.yaml"
-        self.project.parent.mkdir()
-        settings = {"video_id": "my-video", "resolve_project_name": "My Video", "raw_footage_dir": "../raw"}
+        self.project = folder / "projects" / f"{name}.yaml"
+        self.project.parent.mkdir(exist_ok=True)
+        settings = {"video_id": name, "resolve_project_name": "My Video", "raw_footage_dir": "../raw"}
         self.project.write_text(yaml.safe_dump(settings), encoding="utf-8")
         self.set_padding(150)
-        self.workspace = folder / "work" / "my-video"
+        self.workspace = folder / "work" / name
         self.director = Director(self.config, FakeResolve)
 
     def set_padding(self, milliseconds: int) -> None:
@@ -50,12 +51,16 @@ class Desk:
         settings = {"library": library, "workspace_dir": "work", "dead_air": {"padding_ms": milliseconds}}
         self.config.write_text(yaml.safe_dump(settings), encoding="utf-8")
 
-    def ingest(self, *recordings: tuple[list[Word], int]) -> None:
+    @property
+    def video(self) -> Video:
+        return Video(load_config(self.config), load_project(self.project))
+
+    def ingest(self, *recordings: tuple[list[Word], int], recorded: int | None = None) -> None:
         """Words and seconds of each recording."""
-        video = Video(load_config(self.config), load_project(self.project))
+        video = self.video
         indexed = []
         for number, (words, seconds) in enumerate(recordings, start=1):
-            recording = self.new_recording(number, frames=seconds * 60)
+            recording = self.new_recording(number, frames=seconds * 60, path=f"C:/Raw/{self.name}/clip {number}.mkv").model_copy(update={"modified_ns": recorded})
             transcript = Transcript(file_size=0, modified_ns=0, model="tiny", language="en", words=words)
             transcript.save(Transcript.path(video.workspace, recording))
             pauses = subtract([(0.0, float(seconds))], [(word.start, word.end) for word in words])
@@ -63,10 +68,10 @@ class Desk:
                 recording=recording, mic_silences=[(start, end) for start, end in pauses if end - start >= 0.7],
                 voice_peaks=[], game_events=[], segments=make_segments(words, recording.id),
             ))
-        ChunkIndex(video_id="my-video", recordings=indexed, chapters=make_chapters(indexed, video.blocks(indexed))).save(video.index_path)
+        ChunkIndex(video_id=self.name, recordings=indexed, chapters=make_chapters(indexed, video.blocks(indexed))).save(video.index_path)
 
     def ask(self, tool: str, **arguments) -> str:
-        return self.director.call(tool, "my-video", **arguments)
+        return self.director.call(tool, self.name, **arguments)
 
     def patch(self, version: int, *edits: dict, markers=(), remove=(), notes=None, model: str = "opus", **more) -> str:
         return self.ask(
@@ -485,6 +490,19 @@ def test_sound_library_is_searched_and_comes_in_parts(desk):
             break
         start = lines[-1].partition("start_at ")[2]
     assert len(names) == len(set(names)) == 250
+
+
+def test_suggested_tags_are_marked_as_a_guess(desk):
+    desk.add_sounds(a=1, b=1, c=1)
+    desk.ask("get_sfx_library")
+    path = desk.workspace.parent / "library" / "sfx_library.json"
+    sounds = SoundLibrary.load(path).sounds
+    tags = [None, "air horn", ""]
+    SoundLibrary(sounds=[
+        sound.model_copy(update={"suggestion": "sad trombone", "tag": tag}) for sound, tag in zip(sounds, tags, strict=True)
+    ]).save(path)
+    assert desk.ask("get_sfx_library").splitlines()[1:] == ["a.wav | 1.0 | sad trombone?", "b.wav | 1.0 | air horn", "c.wav | 1.0"]
+    assert desk.ask("get_sfx_library", search="Trombone sad").splitlines()[1:] == ["a.wav | 1.0 | sad trombone?"]
 
 
 def test_missing_library_only_matters_for_sounds(desk):

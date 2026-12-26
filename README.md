@@ -2,9 +2,11 @@
 
 A local-first tool that turns raw OBS recordings into a rough cut in DaVinci Resolve Studio.
 
-**Status:** The dead air cutter (milestone 1), the reader for finished edits (milestone 2), the reference
-profiler (milestone 3) and the Claude Desktop connection with sound effects and scripts (milestone 4) are built and checked on generated clips. None of them has been tried on real footage
-yet, so expect to tune the settings.
+**Status:** Milestones 1 to 4 and the first half of 5 are built and checked on generated clips: the dead air cutter, the
+reader for finished edits, the reference profiler, the Claude Desktop connection, and the local planner without training.
+The dead air cutter has also run on 6.6 hours of real recordings. Reading them took 11 minutes and building the timeline
+with 3,969 cuts another 11, with every cut on the planned frame. Nobody has judged the cuts by eye and ear yet, so
+expect to tune the settings. There are no results about edit quality, because no finished edit was available.
 
 - [Design](docs/design.md)
 - [Resolve API findings](docs/m0_findings.md)
@@ -110,9 +112,34 @@ Every change is saved as a new plan version in `workspace/<video_id>/plans/`. To
 `tag` for a file in `workspace/library/sfx_library.json`. Later scans keep your tags. Resolve cannot import `.ogg`,
 `.opus` and `.wma`, so convert those files.
 
+With two more packages, `roughcut library` also listens to your files and writes a `suggestion` for the sounds it
+recognizes. Your own `tag` counts more, and an empty one (`""`) hides a wrong suggestion. Everything runs on your
+computer. The first run downloads a model of about 600 MB.
+
+```bash
+pip install "torch>=2.14,<2.15" --index-url https://download.pytorch.org/whl/cu130
+pip install -e ".[tags]"
+```
+
 **Sync the style guide.** After you change the video-editing skill, start a separate chat with a cheaper model and write:
 "Sync my style guide to roughcut." Compare the number of characters and the first and last line in the answer. Every plan
 records which version was current.
+
+## Plan with a local model
+
+With `local_planner` in `config.yaml`, a language model on your computer can make the plan instead:
+
+```bash
+roughcut plan projects/my-video.yaml --planner local_model
+```
+
+It is not trained on your edits yet, so its cuts are not useful so far. After you finished videos and ran `roughcut diff`
+for them, these two commands collect training examples and compare all plans with your edits:
+
+```bash
+roughcut dataset
+roughcut evaluate
+```
 
 ## Measure the style of other creators
 

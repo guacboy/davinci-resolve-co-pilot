@@ -49,7 +49,8 @@ def scan_library(folder: Path, list_path: Path, others: Iterable[Path] = ()) -> 
         duration = before.duration if is_unchanged else _duration(path)
         if not duration:
             return None
-        return LibrarySound(name=name, duration=duration, tag=before.tag if before else None, file_size=stamp[0], modified_ns=stamp[1])
+        heard = before.model_dump(include={"suggestion", "suggested_by"}) if is_unchanged else {}
+        return LibrarySound(name=name, duration=duration, tag=before.tag if before else None, file_size=stamp[0], modified_ns=stamp[1], **heard)
 
     with ThreadPoolExecutor(READERS) as pool:
         found = list(pool.map(read, files))

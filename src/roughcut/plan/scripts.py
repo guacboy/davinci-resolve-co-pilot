@@ -10,7 +10,7 @@ from roughcut.plan.layout import Layout
 from roughcut.plan.patch import Footage, find_block, first_moment, read_entries
 from roughcut.plan.spans import Span, timeline_frames
 from roughcut.schemas.base import Record
-from roughcut.schemas.edit_plan import EditPlan, Intro, Voiceover
+from roughcut.schemas.edit_plan import SCRIPT_TO_WRITE, EditPlan, Intro, Voiceover
 
 USUAL_WORDS_PER_SECOND = 2.5
 FEWEST_WORDS = 50  # fewer say nothing about how fast somebody speaks
@@ -120,6 +120,8 @@ def scripts_page(plan: EditPlan, plan_name: str, spans: list[Span]) -> str:
 
 
 def _length(text: str, footage: Footage) -> float:
+    if text == SCRIPT_TO_WRITE:
+        return 0.0  # known when the user has written it
     return round(len(text.split()) / words_per_second(footage), 1)
 
 

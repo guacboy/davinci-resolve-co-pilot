@@ -2,7 +2,7 @@
 
 import json
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
@@ -10,7 +10,7 @@ from pathlib import Path
 from roughcut.config import load_config, load_project, check_folders
 from roughcut.diff.additions import report_lines
 from roughcut.errors import ConfigError, PlanError, RoughcutError
-from roughcut.intervals import Interval, subtract
+from roughcut.intervals import Interval, overlap
 from roughcut.plan.blocks import Block, in_chapter, segments_version
 from roughcut.plan.layout import Layout
 from roughcut.plan.patch import Footage, apply_edits, place_marker, read_edits, read_markers
@@ -146,9 +146,9 @@ class Director:
     def _get_sfx_library(self, video: Video, search: str = "", start_at: str | None = None) -> str:
         sounds = video.sfx_library().sounds
         wanted = search.lower().split()
-        found = [sound for sound in sounds if all(word in f"{sound.name} {sound.tag or ''}".lower() for word in wanted)]
-        rows = [(sound.name, f"{sound.name} | {sound.duration:.1f}{f' | {sound.tag}' if sound.tag else ''}") for sound in found]
-        header = [f"{len(found)} of {len(sounds)} sound effects: file | seconds | tag"]
+        found = [sound for sound in sounds if all(word in f"{sound.name} {sound.description}".lower() for word in wanted)]
+        rows = [(sound.name, f"{sound.name} | {sound.duration:.1f}{f' | {sound.description}' if sound.description else ''}") for sound in found]
+        header = [f"{len(found)} of {len(sounds)} sound effects: file | seconds | tag (with ? it is only guessed from the sound)"]
         return _in_parts(header, rows, start_at)
 
     def _patch_plan(
@@ -296,21 +296,12 @@ def _kept_ranges(plan: EditPlan) -> dict[str, list[Interval]]:
     return kept
 
 
-def _seconds(ranges: Iterable[Interval]) -> float:
-    return sum(end - start for start, end in ranges)
-
-
 def _inside(ranges: list[Interval], start: float, end: float) -> list[Interval]:
     return [(max(left, start), min(right, end)) for left, right in ranges if left < end and right > start]
 
 
-def _span(block: Block) -> Interval:
-    """The block without the short pauses around it."""
-    return (block.start, block.end) if block.is_gap else (block.words[0].start, max(word.end for word in block.words))
-
-
 def _overlap(block: Block, kept: list[Interval]) -> float:
-    return _seconds(_inside(kept, *_span(block)))
+    return overlap(kept, *block.span)
 
 
 def _result(plan: EditPlan, video: Video) -> str:
@@ -332,12 +323,12 @@ def _chapter_row(chapter: Chapter, index: ChunkIndex, footage: Footage, kept: di
     if not summary:
         words = " ".join(block.text for block in footage.blocks.values() if block.words and in_chapter(block, chapter))
         summary = f'"{words[:EXCERPT]}..."' if words else "no speech"
-    keeps = clock(_seconds(_inside(kept[chapter.recording], chapter.start, chapter.end)))
+    keeps = clock(overlap(kept[chapter.recording], chapter.start, chapter.end))
     return f"{chapter.id} {chapter.recording} {clock(chapter.start)}-{clock(chapter.end)} kept {keeps} V{voice} G{game} {summary}"
 
 
 def _block_row(block: Block, item: RecordingIndex, kept: list[Interval], is_marked: bool) -> str:
-    start, end = _span(block)
+    start, end = block.span
     stays = _overlap(block, kept)
     share = stays / (end - start) if end > start else 1.0
     flags = "".join((

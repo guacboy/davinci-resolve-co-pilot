@@ -9,6 +9,7 @@ from roughcut.schemas.recording import Recording
 
 BLOCK_ID = r"^rec\d{2,}_(seg_\d{4,}|gap_\d{4,}(_\d+)?)$"
 REASON = r"^[a-z_]{1,24}$"
+SCRIPT_TO_WRITE = "(write a script here)"  # a voiceover whose planner only knew the place
 
 
 class Planner(Record):

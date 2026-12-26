@@ -96,10 +96,10 @@ The other cases are covered by `tests/unit/` (`test_sounds.py`, `test_scripts.py
 | Voiceovers recorded for a real video, then `roughcut diff` | Each take belongs to the right script | Manual |
 | Style guide synced from Claude Desktop | Number of characters, first line and last line match the skill | Manual |
 
-**Open**
+**Decided**
 
-- An incomplete style guide is saved with a warning when it is much shorter than before. The first plan was to refuse it.
-- A sync replaces a copy that was edited by hand, and the edited text is not kept. The first plan was to report a conflict.
+- A style guide sync always saves the new text, and warns when it is much shorter than before.
+- A sync always replaces the local copy, including changes made to it by hand.
 
 ## Milestone 5: local planner and comparison
 

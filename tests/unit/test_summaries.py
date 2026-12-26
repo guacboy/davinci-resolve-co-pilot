@@ -6,8 +6,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
+from roughcut import local_model
 from roughcut.config import Summarizer
-from roughcut.ingest import summaries
 from roughcut.ingest.summaries import LONGEST_SUMMARY, LONGEST_TEXT, NO_SPEECH, add_summaries
 from roughcut.schemas.chunk_index import Chapter
 
@@ -68,7 +68,7 @@ def model(monkeypatch):
         def wait(self):
             pass
 
-    monkeypatch.setattr(summaries.subprocess, "Popen", Process)
+    monkeypatch.setattr(local_model.subprocess, "Popen", Process)
     return Model
 
 

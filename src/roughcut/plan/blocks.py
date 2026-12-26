@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from math import ceil
 
 from roughcut.ingest.segments import sentences
+from roughcut.intervals import Interval
 from roughcut.schemas.chunk_index import Chapter, Word
 
 SHORTEST_GAP_SECONDS = 2.0  # a shorter pause belongs to the sentences around it
@@ -29,6 +30,11 @@ class Block:
     @property
     def text(self) -> str:
         return " ".join(word.text for word in self.words)
+
+    @property
+    def span(self) -> Interval:
+        """The block without the short pauses around it."""
+        return (self.start, self.end) if self.is_gap else (self.words[0].start, max(word.end for word in self.words))
 
     @property
     def is_gap(self) -> bool:

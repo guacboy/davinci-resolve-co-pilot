@@ -6,13 +6,27 @@ from roughcut.schemas.base import Record, StoredRecord
 
 
 class LibrarySound(Record):
-    """The user can write a tag into the file. Every scan keeps it."""
+    """The user can write a tag into the file. Every scan keeps it, and it counts more than the suggestion."""
 
     name: str  # path inside the library folder, with forward slashes
     duration: float
     tag: str | None = None
     file_size: int
     modified_ns: int
+    suggestion: str | None = None  # tag from an audio model, None when it was not sure
+    suggested_by: str | None = None  # which model listened to the file, None before the first time
+
+    @property
+    def identity(self) -> tuple[str, int, int]:
+        """Changes when the file does."""
+        return self.name, self.file_size, self.modified_ns
+
+    @property
+    def description(self) -> str:
+        """The tag, or the suggestion with a question mark. An empty tag hides a wrong suggestion."""
+        if self.tag is not None:
+            return self.tag
+        return f"{self.suggestion}?" if self.suggestion else ""
 
 
 class SoundLibrary(StoredRecord):
