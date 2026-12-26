@@ -11,9 +11,10 @@ from roughcut.config import load_config, load_project, check_folders
 from roughcut.diff.additions import report_lines
 from roughcut.errors import ConfigError, PlanError, RoughcutError
 from roughcut.intervals import Interval, overlap
+from roughcut.media.frames import COLUMNS, ROWS, Moment, Sheet, make_sheet
 from roughcut.plan.blocks import Block, in_chapter, segments_version
 from roughcut.plan.layout import Layout
-from roughcut.plan.patch import Footage, apply_edits, place_marker, read_edits, read_markers
+from roughcut.plan.patch import Footage, apply_edits, find_block, place_marker, read_edits, read_markers
 from roughcut.plan.scripts import make_intro, place_voiceovers, read_voiceovers
 from roughcut.plan.sounds import place_sfx, read_sfx
 from roughcut.plan.store import latest_version, save_new_version
@@ -35,6 +36,7 @@ MOST_NOTES, LONGEST_NOTE = 10, 300
 MOST_PROBLEMS = 30
 VOICEOVER_GAP, MOST_GAPS = 5.0, 5  # seconds, and how many cut gaps are named
 HARDLY_KEPT = 0.5  # seconds of a gap that are not worth a line
+LEAST_APART = 1.0  # seconds between two frames
 DIRECTED = ("edits", "markers", "sfx", "intro", "voiceovers", "notes")  # what a patch can change in a plan
 KEPT, CUT = 0.9, 0.1  # share of a block that is kept, for blocks shown as fully kept or cut
 
@@ -47,8 +49,8 @@ class Director:
         self.connect = connect
         self.lock = threading.Lock()  # tools can be called at the same moment, and plan versions must stay in order
 
-    def call(self, tool: str, video_id: str, **arguments) -> str:
-        """Run a tool and log how much text went in and out."""
+    def call(self, tool: str, video_id: str, **arguments) -> str | Sheet:
+        """Run a tool and log how much went in and out."""
         with self.lock:
             video = self._video(video_id)
             return self._logged(_log_path(video.workspace), tool, video, **arguments)
@@ -59,7 +61,7 @@ class Director:
             workspace = load_config(self.config_path).workspace_dir
             return self._logged(_log_path(workspace), tool, workspace, **arguments)
 
-    def _logged(self, log: Path, tool: str, place: Video | Path, **arguments) -> str:
+    def _logged(self, log: Path, tool: str, place: Video | Path, **arguments) -> str | Sheet:
         try:
             answer = getattr(self, f"_{tool}")(place, **arguments)
         except RoughcutError as error:
@@ -128,8 +130,7 @@ class Director:
             if block.is_gap and block.id not in edited and _overlap(block, kept) < max(HARDLY_KEPT, CUT * (block.end - block.start)):
                 hidden.append(block)
                 continue
-            added = [f"{{sfx {sound.file}}}" for sound in plan.sfx if sound.id == block.id]
-            added += [f"{{voiceover {voiceover.place}: {voiceover.text}}}" for voiceover in plan.voiceovers if voiceover.id == block.id]
+            added = [f"{{sfx {sound.file}}}" for sound in plan.sfx if sound.id == block.id] + _voiceovers_at(block, plan)
             rows.append((block.id, " ".join([_block_row(block, item, kept, block.id in marked), *added])))
         header = [
             f"{chapter.id}, plan version {version}. IDs below start with {chapter.recording}_ (write {chapter.recording}_seg_0001)",
@@ -141,6 +142,59 @@ class Director:
             if longest:
                 names = (f"{block.id.removeprefix(f'{block.recording}_')} {clock(block.start)} {block.end - block.start:.0f} s" for block in longest)
                 header.append(f"the longest, to keep if a voiceover needs footage: {', '.join(names)}")
+        return _in_parts(header, rows, start_at)
+
+    def _get_frames(self, video: Video, id: str, to: str | None = None) -> Sheet:
+        index = video.load_index()
+        version, plan, footage = _current_plan(video, index)
+        blocks, start, end = _range(id, to, footage)
+        recording_id = blocks[0].recording
+        kept = _inside(_kept_ranges(plan)[recording_id], start, end)
+        shown = kept or [(start, end)]
+        seconds = sum(right - left for left, right in shown)
+        count = min(max(int(seconds / LEAST_APART), 1), COLUMNS * ROWS)
+        times = [_moment(shown, seconds * (number + 0.5) / count) for number in range(count)]
+        path = next(item.recording.path for item in index.recordings if item.recording.id == recording_id)
+        moments = [Moment(path, at, f"{clock(at)} {_name_at(blocks, at)}") for at in times]
+        what = f"what plan version {version} keeps of it" if kept else "all of it is cut"
+        return make_sheet(moments, (
+            f"{id}{f' to {to}' if to else ''}, {what}: {count} frames, one every {seconds / count:.1f} s, from left to right and top to bottom. "
+            f"Below each: time in {recording_id} and block ID (starts with {recording_id}_)"
+        ))
+
+    def _read_cut(self, video: Video, start_at: str | None = None) -> str:
+        index = video.load_index()
+        version, plan, footage = _current_plan(video, index)
+        ranges, layout = _kept_ranges(plan), Layout(plan.keep)
+        playing = plan.model_copy(update={"voiceovers": [item for item in plan.voiceovers if layout.position(item.recording, item.at) is not None]})
+        rows, skipped, before, waiting = [], 0, None, []
+        for block in footage.blocks.values():
+            kept = ranges[block.recording]
+            # A voiceover can begin at a block that is cut and play over a later one, so it waits for the next line.
+            waiting += _voiceovers_at(block, playing)
+            words = [word for word in block.words if any(start <= (word.start + word.end) / 2 < end for start, end in kept)]
+            position = layout.first_moment(block.recording, *block.span)
+            if position is None or not (words or block.is_gap and _overlap(block, kept) >= HARDLY_KEPT):
+                skipped += not block.is_gap
+                continue
+            jump = f"[{skipped} sentences cut] " if skipped else ""
+            if before not in (None, block.recording):
+                jump = f"[next recording, {skipped} sentences cut] "
+            text = " ".join(word.text for word in words) if words else f"(no speech, {_overlap(block, kept):.1f} s)"
+            if len(words) < len(block.words):
+                text += " (trimmed)"
+            text = " ".join([text, *waiting])
+            rows.append((block.id, f"{jump}{clock(layout.position(block.recording, position))} {block.id} {text}"))
+            skipped, before, waiting = 0, block.recording, []
+        if skipped or waiting:
+            rows.append(("end", " ".join([f"[{skipped} sentences cut]", *waiting])))
+        header = [
+            f"plan version {version}: {_result(plan, video)}. Position in the finished video, block ID, words",
+            "Read it as a viewer who knows nothing else. Does each line make sense after the one before it, and is it clear what",
+            "'it', 'this one' or 'that' means? Where it is not, bring back the line that explains it, or cut the line too.",
+        ]
+        if plan.intro:
+            header.append(f"intro: {' '.join(plan.intro.text.split())}")
         return _in_parts(header, rows, start_at)
 
     def _get_sfx_library(self, video: Video, search: str = "", start_at: str | None = None) -> str:
@@ -204,6 +258,8 @@ class Director:
         else:
             save_new_version(changed, video.plans, current + 1)
             lines.append(f"saved version {current + 1}: {_result(changed, video)}")
+            if changed.keep != plan.keep:
+                lines.append("the cut changed: check it with read_cut before you build it")
             problems += validate_plan(changed, changed.recordings, library)
         if plan.planner.name == PLANNER and plan.planner.model != changed.planner.model:
             lines.append(f"warning: version {current} was made by {plan.planner.model}, plans of two models cannot be compared fairly")
@@ -221,7 +277,7 @@ class Director:
 
     def _build_timeline(self, video: Video) -> str:
         _current_plan(video, video.load_index())
-        return f"{build_rough_cut(video, None, self.connect)}\ntext exchanged for this video so far: about {_tokens_so_far(video)} tokens"
+        return f"{build_rough_cut(video, None, self.connect)}\nexchanged for this video so far: about {_tokens_so_far(video)} tokens"
 
     def _get_style_policy(self, video: Video) -> str:
         path = policy_path(video.config.workspace_dir)
@@ -294,6 +350,44 @@ def _kept_ranges(plan: EditPlan) -> dict[str, list[Interval]]:
     for keep in plan.keep:
         kept[keep.recording].append((keep.start, keep.end))
     return kept
+
+
+def _range(id: str, to: str | None, footage: Footage) -> tuple[list[Block], float, float]:
+    """The blocks of a chapter or between two blocks, and where that part starts and ends."""
+    names = list(footage.blocks)
+    try:
+        if id in footage.chapters:
+            if to:
+                raise PlanError("a chapter cannot be combined with to")
+            chapter = footage.chapters[id]
+            inside = [block for block in footage.blocks.values() if block.recording == chapter.recording and block.end > chapter.start and block.start < chapter.end]
+            return inside, chapter.start, chapter.end
+        first = find_block(id, footage)
+        last = find_block(to, footage) if to else first
+    except ValueError as error:
+        raise PlanError(str(error)) from error
+    chosen = names[names.index(first.id):names.index(last.id) + 1]
+    if first.recording != last.recording or not chosen:
+        raise PlanError(f"{last.id} does not come after {first.id} in the same recording")
+    return [footage.blocks[name] for name in chosen], first.start, last.end
+
+
+def _moment(ranges: list[Interval], seconds: float) -> float:
+    """The time in the recording after so many seconds of these ranges."""
+    for start, end in ranges:
+        if seconds < end - start:
+            return start + seconds
+        seconds -= end - start
+    return ranges[-1][1]
+
+
+def _voiceovers_at(block: Block, plan: EditPlan) -> list[str]:
+    return [f"{{voiceover {voiceover.place}: {voiceover.text}}}" for voiceover in plan.voiceovers if voiceover.id == block.id]
+
+
+def _name_at(blocks: list[Block], at: float) -> str:
+    block = next((block for block in blocks if at < block.end), blocks[-1])
+    return block.id.removeprefix(f"{block.recording}_")
 
 
 def _inside(ranges: list[Interval], start: float, end: float) -> list[Interval]:
@@ -382,11 +476,12 @@ def _log_path(folder: Path) -> Path:
     return folder / "director_log.jsonl"
 
 
-def _log(path: Path, tool: str, arguments: dict, answer: str) -> None:
-    received, sent = len(json.dumps(arguments, ensure_ascii=False)), len(answer)
+def _log(path: Path, tool: str, arguments: dict, answer: str | Sheet) -> None:
+    text, picture = (answer.text, answer.tokens) if isinstance(answer, Sheet) else (answer, 0)
+    received, sent = len(json.dumps(arguments, ensure_ascii=False)), len(text)
     entry = {
         "schema_version": 1, "time": datetime.now().isoformat(timespec="seconds"), "tool": tool,
-        "characters_in": received, "characters_out": sent, "tokens": (received + sent) // CHARACTERS_PER_TOKEN,
+        "characters_in": received, "characters_out": sent, "tokens": (received + sent) // CHARACTERS_PER_TOKEN + picture,
     }
     # The tool has already done its work here, so a log that cannot be written must not look like a failure.
     with suppress(OSError):

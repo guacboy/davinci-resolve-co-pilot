@@ -362,7 +362,7 @@ def test_tools_of_the_server(desk):
     assert {name for name, only_reads in tools.items() if not only_reads} == {"patch_plan", "build_timeline", "sync_style_guide"}
     assert {name for name, only_reads in tools.items() if only_reads} == {
         "get_chunk_index", "get_chunk", "get_sfx_library", "get_style_policy", "get_reference_profile", "get_last_diff_report",
-        "validate_plan", "get_style_guide_version",
+        "validate_plan", "get_style_guide_version", "get_frames", "read_cut",
     }
 
 

@@ -138,7 +138,7 @@ Reading the rendered video when the timeline is gone (Demucs and Whisper) is not
 ## Director
 
 Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_index`, `get_chunk`,
-`get_sfx_library`, `get_style_policy`, `get_reference_profile`, `get_last_diff_report`, `patch_plan`, `validate_plan`,
+`get_frames`, `read_cut`, `get_sfx_library`, `get_style_policy`, `get_reference_profile`, `get_last_diff_report`, `patch_plan`, `validate_plan`,
 `build_timeline`, `get_style_guide_version` and `sync_style_guide`.
 
 - **Chapters** last about 4 minutes, or a fortieth of all footage if that is longer. They end at the longest pause
@@ -164,6 +164,10 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
   voiceover, and a plan with one that is more than 0.5 s too long is invalid. The builder adds a marker for each script
   and writes `voiceover_scripts.md`.
 - `get_chunk` names the longest gaps that are cut, so one can be kept as footage for a voiceover.
+- **Frames**: `get_frames` shows up to 20 stills of what the plan keeps of a chapter or a range, on one picture of about 2,500
+  tokens. The director looks at every chapter before it decides, because the words alone do not say which place is shown.
+- **Reading the cut**: `read_cut` lists everything the plan keeps in order and where sentences were cut. The director reads
+  it like a new viewer before it builds, so no line stays without the context that explains it.
 - A plan keeps the padding it was started with. A new `padding_ms` counts from the next `roughcut plan`.
 - Without a plan, the first call creates the draft of the silence baseline. Running `roughcut plan` starts over.
 - If a recording was transcribed again with other words, the newest plan is refused, because its IDs could mean
