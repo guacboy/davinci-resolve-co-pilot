@@ -12,10 +12,11 @@ from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.server.mcpserver.exceptions import ToolError
 from talk import say
+from test_library import write_sound
 
 from roughcut import cli
 from roughcut.config import load_config, load_project
-from roughcut.errors import ConfigError, PlanError, ResolveUnavailable
+from roughcut.errors import ConfigError, LibraryError, PlanError, ResolveUnavailable, StyleGuideError
 from roughcut.ingest.chapters import make_chapters
 from roughcut.ingest.segments import make_segments
 from roughcut.intervals import subtract
@@ -67,10 +68,14 @@ class Desk:
     def ask(self, tool: str, **arguments) -> str:
         return self.director.call(tool, "my-video", **arguments)
 
-    def patch(self, version: int, *edits: dict, markers=(), remove=(), notes=None, model: str = "opus") -> str:
+    def patch(self, version: int, *edits: dict, markers=(), remove=(), notes=None, model: str = "opus", **more) -> str:
         return self.ask(
-            "patch_plan", version=version, model=model, edits=list(edits), markers=list(markers), remove_markers=list(remove), notes=notes,
+            "patch_plan", version=version, model=model, edits=list(edits), markers=list(markers), remove_markers=list(remove), notes=notes, **more,
         )
+
+    def add_sounds(self, **seconds: float) -> None:
+        for name, length in seconds.items():
+            write_sound(self.folder / "lib" / "sfx" / f"{name}.wav", length)
 
     def plan(self, version: int) -> EditPlan:
         return EditPlan.load(self.workspace / "plans" / f"edit_plan_v{version:03d}.json")
@@ -330,9 +335,10 @@ def test_log_counts_every_call(desk):
 
 def test_tools_of_the_server(desk):
     tools = {tool.name: tool.annotations.read_only_hint for tool in asyncio.run(make_server(desk.director).list_tools())}
-    assert {name for name, only_reads in tools.items() if not only_reads} == {"patch_plan", "build_timeline"}
+    assert {name for name, only_reads in tools.items() if not only_reads} == {"patch_plan", "build_timeline", "sync_style_guide"}
     assert {name for name, only_reads in tools.items() if only_reads} == {
-        "get_chunk_index", "get_chunk", "get_style_policy", "get_reference_profile", "get_last_diff_report", "validate_plan",
+        "get_chunk_index", "get_chunk", "get_sfx_library", "get_style_policy", "get_reference_profile", "get_last_diff_report",
+        "validate_plan", "get_style_guide_version",
     }
 
 
@@ -388,6 +394,174 @@ def test_closed_resolve_keeps_the_markers(filmed):
     assert "edit_plan_v002.otio instead" in filmed.ask("build_timeline")
     markers = json.loads((filmed.workspace / "edit_plan_v002.otio").read_text(encoding="utf-8"))["tracks"]["markers"]
     assert [(marker["color"], marker["marked_range"]["start_time"]["value"]) for marker in markers] == [("PURPLE", 120)]
+
+
+def boom(name: str = "rec01_seg_0002", **more) -> dict:
+    return {"id": name, "file": "boom.wav", "reason": "joke"} | more
+
+
+def script(name: str, text: str = "We skip this.", place: str = "over") -> dict:
+    return {"id": name, "place": place, "purpose": "skip_bridge", "text": text}
+
+
+KEEP_GAP = {"id": "rec01_gap_0002_1", "action": "keep", "reason": "bridge"}
+
+
+def test_sounds_and_scripts_are_saved_and_shown(desk):
+    desk.add_sounds(boom=1)
+    intro = {"text": "Can I win?", "cold_open": ["rec01_seg_0003"]}
+    assert desk.patch(1, KEEP_GAP, sfx=[boom(after="explodes")], voiceovers=[script(KEEP_GAP["id"])], intro=intro).startswith("saved version 2")
+    assert "fix only these" not in desk.ask("get_chunk", chapter_id="ch01")
+    plan = desk.plan(2)
+    assert [(sound.file, sound.at) for sound in plan.sfx] == [("boom.wav", 13.1)]
+    assert (plan.intro.text, plan.voiceovers[0].text, plan.voiceovers[0].at) == ("Can I win?", "We skip this.", 13.25)
+    chunk = desk.ask("get_chunk", chapter_id="ch01")
+    assert "{sfx boom.wav}" in chunk and "{voiceover over: We skip this.}" in chunk
+    assert "1 sound effects, 1 voiceovers, an intro" in desk.ask("get_chunk_index")
+
+
+def test_only_the_wrong_sounds_and_scripts_are_named(desk):
+    desk.add_sounds(boom=1)
+    answer = desk.patch(1, sfx=[boom(), boom(file="bom.wav")], voiceovers=[script("rec01_seg_0002", "")], intro={"text": "!"})
+    assert answer.startswith("saved version 2")
+    assert "sfx file not found: bom.wav, similar names: boom.wav" in answer
+    assert "rec01_seg_0002: text" in answer and "intro: text is empty" in answer
+    assert (len(desk.plan(2).sfx), desk.plan(2).voiceovers, desk.plan(2).intro) == (1, [], None)
+
+
+def test_wrong_intro_keeps_the_old_one_and_an_empty_object_removes_it(desk):
+    desk.patch(1, intro={"text": "Can I win?"})
+    assert "nothing changed" in desk.patch(2, intro={"text": ""})
+    assert "nothing changed" in desk.patch(2, intro=None)
+    assert "saved version 3" in desk.patch(2, intro={})
+    assert desk.plan(3).intro is None
+
+
+@pytest.mark.parametrize("intro", ["", [], False, 0])
+def test_only_an_empty_object_removes_the_intro(desk, intro):
+    """Models fill in unused arguments with empty text, and the script would be gone without a word."""
+    desk.patch(1, intro={"text": "Can I win?"})
+    desk.patch(2, CUT_FIRST, intro=intro)
+    assert desk.plan(3).intro.text == "Can I win?"
+
+
+def test_sounds_are_replaced_in_one_patch_and_never_doubled(desk):
+    desk.add_sounds(boom=1, wow=1)
+    desk.patch(1, sfx=[boom(), boom()])
+    assert len(desk.plan(2).sfx) == 1
+    assert "nothing changed" in desk.patch(2, sfx=[boom()])
+    desk.patch(2, sfx=[boom(file="wow.wav")], remove_sfx=["rec01_seg_0002"])
+    assert [sound.file for sound in desk.plan(3).sfx] == ["wow.wav"]
+    answer = desk.patch(3, remove_sfx=["rec01_seg_0001"], remove_voiceovers=["rec01_seg_0001"])
+    assert "rec01_seg_0001: has no sound effect to remove" in answer and "rec01_seg_0001: has no voiceover to remove" in answer
+
+
+def test_one_moment_written_in_two_ways_is_one_sound(desk):
+    """Two copies at one frame would only be louder."""
+    desk.add_sounds(boom=1)
+    desk.patch(1, sfx=[boom(after="explodes")])
+    desk.patch(2, CUT_FIRST, sfx=[boom(after="Explodes.")])
+    assert len(desk.plan(3).sfx) == 1
+
+
+def test_later_cut_under_a_sound_and_a_script_is_reported(desk):
+    desk.add_sounds(boom=1)
+    desk.patch(1, KEEP_GAP, sfx=[boom()], voiceovers=[script(KEEP_GAP["id"])])
+    answer = desk.patch(2, {"id": "rec01_seg_0002", "to": KEEP_GAP["id"], "action": "cut", "reason": "boring"})
+    assert "rec01_seg_0002: the moment for boom.wav is cut" in answer
+    assert "rec01_gap_0002_1: has a voiceover, but is cut" in answer
+    answer = desk.patch(3, remove_sfx=["rec01_seg_0002"], remove_voiceovers=[KEEP_GAP["id"]])
+    assert "fix only these" not in answer
+
+
+def test_sound_library_is_searched_and_comes_in_parts(desk):
+    desk.add_sounds(**{f"laugh {number:03d} {'x' * 60}": 0.1 for number in range(250)}, boom=1)
+    assert desk.ask("get_sfx_library", search="BOOM").splitlines()[1:] == ["boom.wav | 1.0"]
+    names, start = [], None
+    while True:
+        lines = desk.ask("get_sfx_library", search="laugh", start_at=start).splitlines()
+        names += [line.partition(" | ")[0] for line in lines[1:] if " | " in line]
+        if not lines[-1].startswith("more: "):
+            break
+        start = lines[-1].partition("start_at ")[2]
+    assert len(names) == len(set(names)) == 250
+
+
+def test_missing_library_only_matters_for_sounds(desk):
+    assert desk.patch(1, CUT_FIRST).startswith("saved version 2")
+    with pytest.raises(LibraryError, match="does not exist"):
+        desk.patch(2, CUT_FIRST | {"id": "rec01_seg_0003"}, sfx=[boom()])
+    assert len(desk.plan_names()) == 2
+
+
+def test_style_guide_version_is_in_every_new_plan(desk):
+    director = desk.director
+    assert "no copy" in director.call_shared("get_style_guide_version")
+    assert "first version" in director.call_shared("sync_style_guide", text="# Taste\nKeep jokes.\n")
+    desk.patch(1, CUT_FIRST)
+    version = desk.plan(2).style_guide_version
+    assert version and version in director.call_shared("get_style_guide_version")
+    snapshot = desk.folder / "work" / "style_guide" / "style_guide_snapshot.md"
+    snapshot.write_text("damaged", encoding="utf-8")
+    assert desk.patch(2, CUT_FIRST | {"id": "rec01_seg_0003"}).startswith("saved version 3")
+    assert desk.plan(3).style_guide_version is None
+    with pytest.raises(StyleGuideError, match="damaged"):
+        director.call_shared("get_style_guide_version")
+
+
+def test_build_places_sounds_and_scripts(filmed):
+    resolve = FakeResolve()
+    resolve.sound_seconds = {"long.wav": 5}
+    filmed.director = Director(filmed.config, lambda: resolve)
+    filmed.add_sounds(boom=1, long=5)
+    filmed.patch(
+        1, sfx=[boom("rec01_seg_0001"), boom("rec01_seg_0001", seconds=0.5), boom("rec02_seg_0002", file="long.wav")],
+        voiceovers=[script("rec02_seg_0002", "Bye.", "after")], intro={"text": "Can I win?"},
+    )
+    answer = filmed.ask("build_timeline")
+    assert "4 cuts, 3 sound effects and 2 markers" in answer
+    timeline = resolve.current
+    assert [timeline.track_names[number] for number in range(4, 7)] == ["SFX", "SFX 2", "Music"]
+    start, end = timeline.GetStartFrame(), timeline.GetItemListInTrack("video", 1)[-1].end
+    first, second, music = (timeline.tracks["audio"][number] for number in (4, 5, 6))
+    assert [(item.start - start, item.end - start) for item in second] == [(30, 90)]
+    assert (first[0].start - start, first[0].end - start, first[1].end, music) == (0, 60, end, [])
+    assert {marker[1]: (frame, marker[0]) for frame, marker in timeline.markers.items()}["intro"] == (0, "Red")
+    page = filmed.workspace / "voiceover_scripts.md"
+    assert "Can I win?" in page.read_text(encoding="utf-8") and str(page) in answer
+    filmed.patch(2, intro={}, remove_voiceovers=["rec02_seg_0002"])
+    assert "scripts to record" not in filmed.ask("build_timeline")
+    assert "This plan has no scripts." in page.read_text(encoding="utf-8")
+
+
+def test_sound_deleted_after_the_patch_stops_the_build(filmed):
+    resolve = FakeResolve()
+    filmed.director = Director(filmed.config, lambda: resolve)
+    filmed.add_sounds(boom=1, other=1)
+    filmed.patch(1, sfx=[boom()])
+    (filmed.folder / "lib" / "sfx" / "boom.wav").unlink()
+    with pytest.raises(PlanError, match="sfx file not found: boom.wav"):
+        filmed.ask("build_timeline")
+    assert resolve.timelines == []
+
+
+def test_closed_resolve_keeps_the_sounds(filmed):
+    def refuse():
+        raise ResolveUnavailable("Resolve is not reachable")
+
+    filmed.director = Director(filmed.config, refuse)
+    filmed.add_sounds(boom=1)
+    filmed.patch(1, sfx=[boom("rec01_seg_0001"), boom("rec02_seg_0001")])
+    filmed.ask("build_timeline")
+    tracks = json.loads((filmed.workspace / "edit_plan_v002.otio").read_text(encoding="utf-8"))["tracks"]["children"]
+    assert [track["name"] for track in tracks[4:]] == ["SFX", "Music"]
+    position, starts = 0, []
+    for item in tracks[4]["children"]:
+        length = item["source_range"]["duration"]["value"]
+        if item["OTIO_SCHEMA"] == "Clip.2":
+            starts.append((position, length, item["media_references"]["DEFAULT_MEDIA"]["target_url"].endswith("boom.wav")))
+        position += length
+    assert starts == [(0, 60, True), (120, 60, True)]
 
 
 def test_whole_round_through_the_real_server(filmed):

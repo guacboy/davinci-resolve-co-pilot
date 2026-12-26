@@ -1,9 +1,8 @@
 """Build the chunk index of a video from its recordings."""
 
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
-
-import numpy as np
 
 from roughcut.config import DeadAir
 from roughcut.errors import PlanError
@@ -26,7 +25,8 @@ def index_recording(recording: Recording, settings: DeadAir, transcriber: Transc
     mic_levels = measure_levels(mic, recording.duration)
     game_events = find_events(measure_levels(game, recording.duration), settings.game_event_db)
     quiet = find_silences(mic_levels, settings.mic_silence_db)
-    words = _cached_words(recording, mic, quiet, transcriber, Transcript.path(workspace, recording))
+    stamp = recording.file_size, recording.modified_ns
+    words = cached_words(stamp, lambda: transcriber.words(mic, quiet), transcriber, Transcript.path(workspace, recording))
     return RecordingIndex(
         recording=recording,
         mic_silences=_without_speech(quiet, words, settings.min_silence_seconds),
@@ -48,12 +48,10 @@ def _word_range(word: Word) -> Interval:
     return min(word.start, middle - half), max(word.end, middle + half)
 
 
-def _cached_words(
-    recording: Recording, mic: np.ndarray, quiet: list[Interval], transcriber: Transcriber, path: Path,
-) -> list[Word]:
-    """Speech recognition is the slow step, so its result is reused until the file or the model changes."""
+def cached_words(stamp: tuple[int, int], listen: Callable[[], list[Word]], transcriber: Transcriber, path: Path) -> list[Word]:
+    """Speech recognition is the slow step, so its result is reused until the file (size and time) or the model changes."""
     current = {
-        "file_size": recording.file_size, "modified_ns": recording.modified_ns,
+        "file_size": stamp[0], "modified_ns": stamp[1],
         "model": transcriber.model_name, "language": transcriber.language,
     }
     if path.exists():
@@ -63,6 +61,6 @@ def _cached_words(
             cached = None  # damaged or from an older version
         if cached and cached.model_dump(include=set(current)) == current:
             return cached.words
-    transcript = Transcript(**current, words=transcriber.words(mic, quiet))
+    transcript = Transcript(**current, words=listen())
     transcript.save(path)
     return transcript.words

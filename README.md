@@ -3,7 +3,7 @@
 A local-first tool that turns raw OBS recordings into a rough cut in DaVinci Resolve Studio.
 
 **Status:** The dead air cutter (milestone 1), the reader for finished edits (milestone 2), the reference
-profiler (milestone 3) and the Claude Desktop connection (milestone 4a) are built and checked on generated clips. None of them has been tried on real footage
+profiler (milestone 3) and the Claude Desktop connection with sound effects and scripts (milestone 4) are built and checked on generated clips. None of them has been tried on real footage
 yet, so expect to tune the settings.
 
 - [Design](docs/design.md)
@@ -69,9 +69,10 @@ only transcribed once per recording, so repeat runs are faster.
 
 ## Let Claude direct the rough cut
 
-Claude Desktop can review the draft, cut or keep single sentences, leave markers with ideas, and build the timeline.
+Claude Desktop can review the draft, cut or keep single sentences, place your sound effects, write intro and voiceover
+scripts, leave markers with ideas, and build the timeline.
 It works through a small server on your computer and needs no API key. What Claude reads goes through your normal
-Claude subscription: transcripts, chapter summaries and measurements. Video and audio stay on your computer.
+Claude subscription: transcripts, chapter summaries, measurements and the names of your sound effects. Video and audio stay on your computer.
 
 **Optional: chapter summaries.** Download the CUDA build of [llama.cpp](https://github.com/ggml-org/llama.cpp/releases)
 (tested with b13712: the `llama` and `cudart` zip files for `win-cuda-13.5-x64`) and `gemma-4-E4B-it-Q4_0.gguf` from
@@ -99,8 +100,19 @@ graphics memory while it runs. Git ignores `local_ai/`.
 3. Start a new chat, choose the model, and turn off other connectors that can edit Resolve.
 4. Write, for example: "Direct the video my-video. It should be about 20 minutes long."
 
+Scripts to record are red markers in the timeline and in `workspace/<video_id>/voiceover_scripts.md`. Save your
+recordings in the `voiceover_dir` of the video, so `roughcut diff` can compare them with the scripts.
+
 Every change is saved as a new plan version in `workspace/<video_id>/plans/`. To start over from the plain draft, run
 `roughcut plan`. `director_log.jsonl` shows how much text each step used.
+
+**Describe your sound effects (optional).** File names are often enough. To add more, run `roughcut library` and write a
+`tag` for a file in `workspace/library/sfx_library.json`. Later scans keep your tags. Resolve cannot import `.ogg`,
+`.opus` and `.wma`, so convert those files.
+
+**Sync the style guide.** After you change the video-editing skill, start a separate chat with a cheaper model and write:
+"Sync my style guide to roughcut." Compare the number of characters and the first and last line in the answer. Every plan
+records which version was current.
 
 ## Measure the style of other creators
 
@@ -149,9 +161,11 @@ start if another project is open. To rerun part of it, add step names, for examp
 With the virtual environment active:
 
 ```bash
-python -m pytest
+scripts/run_tests.sh
 python -m pytest tests/unit/test_pre_push.py
 ```
+
+The first command runs every test, with several files at the same time. `python -m pytest` runs them one by one.
 
 `tests/unit/` needs git, ffmpeg and ffprobe on PATH. It does not need Resolve, a GPU, the network, the speech
 model or real footage. Test clips and repositories are created in a temporary folder.
@@ -170,4 +184,4 @@ project is open.
 
 `scripts/hooks/pre-push` checks every commit being pushed for media files and Resolve exports, including
 files deleted in a later commit. It also blocks Python that does not compile in the pushed version.
-If the repo has tests, it runs pytest on your working copy, so commit or stash changes before pushing.
+If the repo has tests, it runs `scripts/run_tests.sh` on your working copy, so commit or stash changes before pushing.

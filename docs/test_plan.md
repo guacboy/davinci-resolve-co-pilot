@@ -82,34 +82,24 @@ The other cases are covered by `tests/unit/` (`test_director.py`, `test_patch.py
 - The order of recordings cannot be changed by a patch.
 - Tokens are counted in `director_log.jsonl`. There is no limit yet.
 
-## Milestone 4b: sound effects, scripts and style guide sync
+## Milestone 4b: checks that need a person
 
-### Sound effects and scripts
-
-| Case | Expected | Type |
-|---|---|---|
-| File name that does not exist, or differs only in letter case or extension | Refused with the exact name, never replaced by a similar file | Unit |
-| Sound effect moved, replaced or deleted | One label with the old and new position, not a removal plus an unrelated addition | Unit |
-| Two effects that overlap | Second one on another track, both complete | Live |
-| Effect that starts exactly when another ends | Same track | Live |
-| Effect longer than the rest of the timeline, or placed past its end | Refused, or shortened as documented | Live |
-| Effect placed at a moment that a later patch cuts out | Refused or moved, never left at a wrong moment | Unit |
-| Mono, 44.1 kHz and very short files | Placed at the right frame with the right length | Live |
-| Many overlapping effects | Music stays the last track and stays empty | Live |
-| Script with accents, emoji, or no text | Saved unchanged, or refused when empty | Unit |
-
-### Style guide sync
+The other cases are covered by `tests/unit/` (`test_sounds.py`, `test_scripts.py`, `test_library.py`,
+`test_style_guide.py`, `test_additions.py`, `test_director.py` and `test_cli.py`) and by the sounds and scripts in
+`tests/resolve/test_live_build.py` and `tests/resolve/test_live_sounds.py`.
 
 | Case | Expected | Type |
 |---|---|---|
-| Only line endings, byte order mark or the final newline differ | Same version, no conflict | Unit |
-| Text is cut off | Refused, the local file keeps its content | Unit |
-| Hash does not match the text | Refused, and both hashes are shown | Unit |
-| Both sides changed since the last sync | Conflict is reported, neither side is overwritten | Unit |
-| Sync stops halfway | The old file is complete | Unit |
-| Empty style guide | Refused | Unit |
-| Same content synced twice | No new version | Unit |
-| Plan made with an older style guide | Still loads and keeps its own version | Unit |
+| Your own sound effects folder, listed with `roughcut library` | Every file Resolve can play is listed, and the others are named | Manual |
+| Sound effects in one directed video | They sit on the joke or reaction, and the number of them suits you | Manual |
+| Scripts of one directed video, read aloud | The estimated length is about right, and the text sounds like you | Manual |
+| Voiceovers recorded for a real video, then `roughcut diff` | Each take belongs to the right script | Manual |
+| Style guide synced from Claude Desktop | Number of characters, first line and last line match the skill | Manual |
+
+**Open**
+
+- An incomplete style guide is saved with a warning when it is much shorter than before. The first plan was to refuse it.
+- A sync replaces a copy that was edited by hand, and the edited text is not kept. The first plan was to report a conflict.
 
 ## Milestone 5: local planner and comparison
 

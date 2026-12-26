@@ -1,13 +1,15 @@
-"""Command line: roughcut <ingest|plan|build|cut|diff|profile> projects/<video_id>.yaml"""
+"""Command line: roughcut <ingest|plan|build|cut|diff|profile> projects/<video_id>.yaml, or roughcut library"""
 
 import argparse
 import sys
 from pathlib import Path
 
 from roughcut.config import Config, Project, check_folders, load_config, load_project
+from roughcut.diff.additions import report_lines
 from roughcut.diff.classify import folder_kinds
 from roughcut.diff.final_cut import make_final_cut
 from roughcut.diff.report import compare
+from roughcut.diff.voiceovers import find_takes
 from roughcut.errors import PlanError, ProfileError, RoughcutError
 from roughcut.ingest.chapters import chapter_text, make_chapters
 from roughcut.ingest.index import index_recording
@@ -16,13 +18,14 @@ from roughcut.ingest.transcribe import Transcriber
 from roughcut.media.probe import layout_warnings, probe_recording
 from roughcut.media.recordings import find_recordings, list_recordings, list_videos
 from roughcut.plan.store import latest_version, plan_in_name, save_new_version
-from roughcut.planners.silence_baseline import make_plan
 from roughcut.profiler.combine import style_distance
 from roughcut.profiler.policy import target_path, update_policy
 from roughcut.resolve.bridge import connect
 from roughcut.resolve.read_timeline import read_timeline
 from roughcut.schemas.chunk_index import Chapter, ChunkIndex, RecordingIndex
-from roughcut.video import Video, build_rough_cut, clock
+from roughcut.schemas.final_cut import FinalCut, VoiceoverTake
+from roughcut.style_guide import style_guide_version
+from roughcut.video import Video, build_rough_cut, clock, scan_sounds
 
 
 def ingest(video: Video) -> None:
@@ -60,7 +63,7 @@ def _chapters(video: Video, indexed: list[RecordingIndex]) -> list[Chapter]:
 
 def plan(video: Video) -> None:
     index = video.load_index()
-    edit_plan = make_plan(index, video.padding)
+    edit_plan = video.draft(index)
     path = save_new_version(edit_plan, video.plans)
     kept = sum(keep.end - keep.start for keep in edit_plan.keep)
     total = sum(item.recording.duration for item in index.recordings)
@@ -80,8 +83,11 @@ def diff(video: Video, plan_path: Path | None = None) -> None:
     if not path:
         path = latest_version(video.plans)
         print(f"warning: the name {timeline.name} holds no plan, so the edit is compared with the newest one, {path.name}")
-    edit_plan = video.load_plan(path, recordings)
+    edit_plan = video.load_plan(path, recordings, needs_sounds=False)
     final = make_final_cut(timeline, video.project.video_id, recordings, folder_kinds(video.config, video.project))
+    voiceovers = _voiceovers(video, final)
+    guide = style_guide_version(video.config.workspace_dir)
+    final = final.model_copy(update={"voiceovers": voiceovers, "style_guide_version": guide})
     report = compare(edit_plan, path.name, final, index)
     final_path, report_path = video.workspace / "final_cut.json", video.workspace / "diff_report.json"
     final.save(final_path)
@@ -96,8 +102,29 @@ def diff(video: Video, plan_path: Path | None = None) -> None:
             print(f"warning: nothing of {item.path.name} is in the finished timeline")
     print(f"timeline: {final.timeline}, {clock(report.kept_seconds)} of footage in {len(final.shown)} cuts")
     print(f"compared with {path.name}: {report.precision:.0%} of the plan stayed, {report.recall:.0%} of the edit was planned")
+    for line in report_lines(report):
+        print(line)
     print(f"labels: {final_path}")
     print(f"report: {report_path}")
+
+
+def _voiceovers(video: Video, final: FinalCut) -> list[VoiceoverTake]:
+    folder = video.project.voiceover_dir
+    if not folder or not any(clip.kind == "voiceover" for clip in final.clips):
+        return []
+    print("listening to the voiceovers", flush=True)
+    transcriber = Transcriber(video.config.transcription.model, video.config.transcription.language)
+    return find_takes(final.clips, folder, video.workspace / "transcripts" / "voiceovers", transcriber)
+
+
+def library(config: Config) -> None:
+    """List the sound effects and the music."""
+    for kind, name in (("sfx", "sound effects"), ("music", "music files")):
+        found, problems = scan_sounds(config, kind)
+        for problem in problems:
+            print(f"warning: {problem}")
+        tagged = sum(bool(sound.tag) for sound in found.sounds)
+        print(f"{len(found.sounds)} {name}, {tagged} with a tag: {config.workspace_dir / 'library' / f'{kind}_library.json'}")
 
 
 def profile(config: Config, project: Project | None) -> None:
@@ -163,19 +190,19 @@ def cut(video: Video) -> None:
 
 
 COMMANDS = {"ingest": ingest, "plan": plan, "build": build, "cut": cut, "diff": diff}
-PROFILE = "profile"  # the only command that also works without a video
+PROFILE, LIBRARY = "profile", "library"  # these work without a video
 
 
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="roughcut", description="Turn OBS recordings into a rough cut in Resolve.")
-    parser.add_argument("command", choices=[*COMMANDS, PROFILE], help="cut runs ingest, plan and build, diff reads the finished edit, profile measures reference videos")
-    parser.add_argument("project", type=Path, nargs="?", help="settings file of the video, projects/<video_id>.yaml (optional for profile)")
+    parser.add_argument("command", choices=[*COMMANDS, PROFILE, LIBRARY], help="cut runs ingest, plan and build, diff reads the finished edit, profile measures reference videos, library lists your sounds")
+    parser.add_argument("project", type=Path, nargs="?", help="settings file of the video, projects/<video_id>.yaml (optional for profile, unused for library)")
     parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="shared settings (default: config.yaml)")
     parser.add_argument("--plan", type=Path, help="build this plan, or compare the edit with it")
     options = parser.parse_args(arguments)
     if options.plan and options.command not in ("build", "diff"):
         parser.error("--plan only works with build and diff")
-    if not options.project and options.command != PROFILE:
+    if not options.project and options.command not in (PROFILE, LIBRARY):
         parser.error(f"{options.command} needs the settings file of a video")
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(errors="replace")  # file names can hold characters the console cannot show
@@ -184,6 +211,9 @@ def main(arguments: list[str] | None = None) -> int:
         project = load_project(options.project) if options.project else None
         if project:
             check_folders(config, project)
+        if options.command == LIBRARY:
+            library(config)
+            return 0
         if options.command == PROFILE:
             profile(config, project)
             return 0

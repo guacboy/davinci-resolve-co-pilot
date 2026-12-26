@@ -59,8 +59,6 @@ The project must be open in Resolve. The builder never switches projects or chan
 When Resolve is not running, the builder writes an `.otio` file, because `.fcpxml` loses the separate
 mic and game tracks.
 
-Sound tags are not built yet. They come with 4b.
-
 ## Labels from the finished edit
 
 `roughcut diff` reads the only timeline of the project and writes two files:
@@ -89,6 +87,13 @@ Rules:
 - Clips are classified by folder, with the most specific folder first. Anything else is reported as unknown.
 - Zoom keyframes from the Edit page and the content of Fusion clips cannot be read. The labels say so.
 - A changed, moved or replaced recording is refused.
+- Sound effects are compared with where their planned footage is on the finished timeline: the same file within 0.25 s is kept, within 15 s it is
+  moved, and another file within 0.75 s replaces it. Everything else is removed or added.
+- Voiceovers are found by their folder and transcribed. A take belongs to the script that holds at least half of its
+  words, or else to the one planned within 15 s. The rewritten share is a rough value, because speech recognition
+  writes some words differently, such as 20 for twenty.
+- The report lists corrections that were made at least three times as ideas for the style guide. They are counts, not
+  the opinion of a language model, and nothing is changed without the user.
 
 Reading the rendered video when the timeline is gone (Demucs and Whisper) is not built yet.
 
@@ -128,8 +133,8 @@ Reading the rendered video when the timeline is gone (Demucs and Whisper) is not
 ## Director
 
 Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_index`, `get_chunk`,
-`get_style_policy`, `get_reference_profile`, `get_last_diff_report`, `patch_plan`, `validate_plan` and
-`build_timeline`. Sound effects, scripts and style guide sync come with 4b.
+`get_sfx_library`, `get_style_policy`, `get_reference_profile`, `get_last_diff_report`, `patch_plan`, `validate_plan`,
+`build_timeline`, `get_style_guide_version` and `sync_style_guide`.
 
 - **Chapters** last about 4 minutes, or a fortieth of all footage if that is longer. They end at the longest pause
   or at a scene change nearby. Scene changes come from PySceneDetect on one frame every two seconds.
@@ -145,7 +150,15 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
 - **Patches** name the plan version they are based on, and an older one is refused. Entries with a problem are named
   and left out while the rest is saved, so the director only sends the wrong ones again.
 - **Markers** sit on the first kept moment of their block. A marker on a block that is cut makes the plan invalid.
-  Colors: blue for memes and questions, pink for zooms, purple for music and sand for anything else.
+  Colors: blue for memes and questions, pink for zooms, purple for music, red for scripts to record and sand for
+  anything else.
+- **Sound effects** start with their block, right after some words of it, or a number of seconds later. The file name has
+  to be in the library. The builder uses a second track only for overlaps and ends a sound with the last picture.
+- **Scripts** are one intro and any number of voiceovers, at most one per block. Their length is estimated from how fast
+  the user speaks in the transcripts. A voiceover has room until the next words that are not cut or the next
+  voiceover, and a plan with one that is more than 0.5 s too long is invalid. The builder adds a marker for each script
+  and writes `voiceover_scripts.md`.
+- `get_chunk` names the longest gaps that are cut, so one can be kept as footage for a voiceover.
 - A plan keeps the padding it was started with. A new `padding_ms` counts from the next `roughcut plan`.
 - Without a plan, the first call creates the draft of the silence baseline. Running `roughcut plan` starts over.
 - If a recording was transcribed again with other words, the newest plan is refused, because its IDs could mean
@@ -154,6 +167,23 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
   to the target. The habits are the average of the five newest finished videos. Without any, the aim is the target.
 - An answer has at most about 14,000 characters and says how to get the rest. `director_log.jsonl` counts the characters
   and estimated tokens of every call. There is no limit per video yet.
+
+## Sound library
+
+`roughcut library` lists the sounds in `library.sfx_dir` and `library.music_dir`, with subfolders, in
+`library/sfx_library.json` and `library/music_library.json` inside the workspace. The director also gets new sound effects without it.
+
+- The user can write a `tag` for each file there. It stays when the file is renamed or replaced. Suggested tags from
+  an audio model (CLAP) are not built yet.
+- Resolve cannot import `.ogg`, `.opus` and `.wma`, so these are named and left out.
+- A damaged list stops the scan, because it holds the user's tags.
+
+## Style guide copy
+
+The style guide lives in a Claude skill. `sync_style_guide` stores its text in `style_guide/style_guide_snapshot.md`
+inside the workspace, with a date and a version that is computed from the text. Every version is also kept in
+`style_guide/versions/`. The answer shows the number of characters, the first and last line and how many lines changed,
+so the user can see that nothing is missing. Plans and labels store the version that was current when they were made.
 
 ## Audio layout
 

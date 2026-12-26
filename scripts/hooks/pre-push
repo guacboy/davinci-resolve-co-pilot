@@ -44,5 +44,5 @@ done
 PYTHONUTF8=1 "$python" -m compileall -q "$snapshot"
 
 if [ -n "$(git ls-files -- ':(glob)tests/**/test_*.py')" ]; then
-  "$python" -m pytest -q
+  PYTHON="$python" bash "$(dirname "${BASH_SOURCE[0]}")/../run_tests.sh"
 fi

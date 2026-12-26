@@ -11,6 +11,15 @@ from roughcut.schemas.recording import Recording
 SAMPLE_RATE = 16000  # what Whisper expects
 
 
+def decode_sound(path: Path) -> np.ndarray:
+    """A sound file as 16-bit mono samples."""
+    command = ["ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-map", "0:a:0", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "-"]
+    result = subprocess.run(command, capture_output=True)
+    if result.returncode:
+        raise RecordingError(f"{path.name}: audio cannot be decoded\n{result.stderr.decode(errors='replace').strip()}")
+    return np.frombuffer(result.stdout, dtype=np.int16)
+
+
 def decode_tracks(recording: Recording, folder: Path) -> tuple[np.ndarray, np.ndarray]:
     """Return the mic and game tracks as 16-bit mono samples. The folder holds the raw audio meanwhile.
 

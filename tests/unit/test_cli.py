@@ -7,11 +7,13 @@ import shutil
 import pytest
 import yaml
 from fakes import FakeClip, FakeItem, FakeResolve, FakeTranscriber
+from talk import say
+from test_library import write_sound
 
 from roughcut import cli
 from roughcut.errors import ResolveUnavailable
 from roughcut.plan.store import save_new_version
-from roughcut.schemas.edit_plan import EditPlan
+from roughcut.schemas.edit_plan import EditPlan, Sfx
 
 TONE = "0.2*sin(2*PI*440*t)"
 FIRST, SECOND = "2026-01-01 10-00-00.mkv", "2026-01-01 11-00-00.mkv"
@@ -256,3 +258,58 @@ def test_diff_warns_about_what_it_cannot_label(run, resolve, workspace, capsys):
     assert "cannot be read, so footage inside it is missing" in out
     assert f"nothing of {SECOND} is in the finished timeline" in out
     assert final_and_report(workspace)[1]["added"] == {"unknown": 1}
+
+
+@pytest.fixture
+def with_sound(run, resolve, workspace, tmp_path):
+    """A finished build that has one sound effect 0.2 s after the start."""
+    sound = write_sound(tmp_path / "lib" / "sfx" / "boom.wav")
+    (tmp_path / "lib" / "music").mkdir()
+    run("ingest")
+    run("plan")
+    plan = EditPlan.load(workspace / "plans" / "edit_plan_v001.json")
+    boom = Sfx(id="rec01_seg_0001", file="boom.wav", reason="joke", recording="rec01", at=0.2)
+    save_new_version(plan.model_copy(update={"sfx": [boom]}), workspace / "plans")
+    assert run("build") == 0
+    return sound
+
+
+def test_untouched_sound_is_kept(run, with_sound, workspace):
+    assert run("diff") == 0
+    assert final_and_report(workspace)[1]["sound_counts"] == {"kept": 1}
+
+
+@pytest.mark.parametrize("change", [
+    pytest.param(lambda sound: sound.rename(sound.with_name("explosion.wav")), id="renamed"),
+    pytest.param(lambda sound: shutil.rmtree(sound.parent), id="folder is gone"),
+])
+def test_library_that_changed_after_the_edit_does_not_block_the_labels(run, with_sound, workspace, change):
+    """The labels come from the timeline. Tidying up the library later must not make them impossible."""
+    change(with_sound)
+    assert run("diff") == 0
+    assert final_and_report(workspace)[1]["sound_counts"] == {"kept": 1}
+
+
+def test_voiceovers_are_transcribed_once(run, resolve, workspace, tmp_path, monkeypatch):
+    project = tmp_path / "my-video.yaml"
+    project.write_text(project.read_text(encoding="utf-8") + "voiceover_dir: voice\n", encoding="utf-8")
+    voice = write_sound(tmp_path / "voice" / "part 1" / "take.wav", 2)
+    run("cut")
+    start = resolve.current.GetStartFrame()
+    resolve.current.tracks["audio"][5] = [FakeItem(start + 60, start + 120, 0, 60, clip=FakeClip(str(voice), "60"), kind="audio")]
+    heard = FakeTranscriber(words=say("hello there my friend", 0))
+    monkeypatch.setattr(cli, "Transcriber", lambda model, language: heard)
+    for _ in range(2):
+        assert run("diff") == 0
+    final, report = final_and_report(workspace)
+    assert [(take["file"], take["start"], take["text"]) for take in final["voiceovers"]] == [("part 1/take.wav", 1, "hello there my")]
+    assert (report["unscripted_voiceovers"], heard.calls) == (1, 1)
+
+
+def test_library_command_needs_no_video(run, with_sound, tmp_path, capsys):
+    (with_sound.parent / "meme.ogg").write_bytes(b"")
+    capsys.readouterr()
+    assert cli.main(["library", "--config", str(tmp_path / "config.yaml")]) == 0
+    out = capsys.readouterr().out
+    assert "warning: meme.ogg: Resolve cannot import .ogg" in out
+    assert "1 sound effects, 0 with a tag" in out and "0 music files" in out

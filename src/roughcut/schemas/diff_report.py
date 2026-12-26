@@ -14,6 +14,24 @@ class Change(Record):
     text: str
 
 
+class SoundChange(Record):
+    """What happened to a sound effect. Moments are source seconds."""
+
+    change: Literal["kept", "moved", "replaced", "removed", "added"]
+    file: str
+    planned_file: str | None = None  # only when it was replaced
+    recording: str | None = None
+    at: float | None = None
+    planned_at: float | None = None
+    moved_by: float | None = None  # seconds on the timeline
+
+
+class ScriptResult(Record):
+    id: str  # block of the voiceover, or intro
+    recorded: bool
+    rewritten: float | None = None  # share of the words that differ from the script
+
+
 class DiffReport(StoredRecord):
     schema_version: Literal[1] = 1
     video_id: str
@@ -32,3 +50,8 @@ class DiffReport(StoredRecord):
     reordered: bool
     repeated_count: int
     added: dict[str, int]  # clips the user added, by kind
+    sound_counts: dict[str, int] = {}  # by change
+    sounds: list[SoundChange] = []  # without the kept ones
+    scripts: list[ScriptResult] = []
+    unscripted_voiceovers: int = 0
+    suggestions: list[str] = []  # for the style guide, the user decides

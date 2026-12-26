@@ -8,20 +8,24 @@ from collections.abc import Sequence
 from fractions import Fraction
 from pathlib import Path
 
-from roughcut.plan.spans import Span, marker_frames
-from roughcut.resolve.tracks import BACKUP_TRACK, EMBEDDED_TRACK_NAMES, EMPTY_TRACK_NAMES, MARKER_COLORS
-from roughcut.schemas.edit_plan import Marker
+from roughcut.plan.sounds import PlacedSound
+from roughcut.plan.spans import Pin, Span, marker_frames
+from roughcut.resolve.tracks import BACKUP_TRACK, EMBEDDED_TRACK_NAMES, MARKER_COLORS, added_track_names
 
 TIMELINE_START_SECONDS = 3600
 
 
-def write_otio(path: Path, timeline_name: str, spans: list[Span], markers: Sequence[Marker] = ()) -> None:
+def write_otio(path: Path, timeline_name: str, spans: list[Span], markers: Sequence[Pin] = (), sounds: Sequence[PlacedSound] = ()) -> None:
     tracks = [_track("Video", "Video 1", [_clip(span, link) for link, span in enumerate(spans, start=1)])]
     for number, name in enumerate(EMBEDDED_TRACK_NAMES, start=1):
         clips = [_clip(span, link, audio_track=number) for link, span in enumerate(spans, start=1)]
         tracks.append(_track("Audio", name, clips, enabled=number != BACKUP_TRACK))
-    tracks += [_track("Audio", name, []) for name in EMPTY_TRACK_NAMES]
     rate = spans[0].recording.frame_rate
+    names = added_track_names(max((sound.track + 1 for sound in sounds), default=1))
+    tracks += [
+        _track("Audio", name, _sound_clips([sound for sound in sounds if sound.track == number], rate))
+        for number, name in enumerate(names)
+    ]
     timeline = {
         "OTIO_SCHEMA": "Timeline.1",
         "name": timeline_name,
@@ -36,7 +40,25 @@ def write_otio(path: Path, timeline_name: str, spans: list[Span], markers: Seque
     path.write_text(json.dumps(timeline, indent=1), encoding="utf-8")
 
 
-def _marker(marker: Marker, frame: int, rate: Fraction) -> dict:
+def _sound_clips(sounds: list[PlacedSound], rate: Fraction) -> list[dict]:
+    """The sounds of one track with the gaps before them."""
+    found, position = [], 0
+    for sound in sounds:
+        if sound.frame > position:
+            found.append({"OTIO_SCHEMA": "Gap.1", "name": "", "source_range": _time_range(0, sound.frame - position, rate)})
+        length = _time_range(0, sound.length, rate)
+        found.append({
+            "OTIO_SCHEMA": "Clip.2", "name": sound.path.name, "enabled": True, "source_range": length,
+            "active_media_reference_key": "DEFAULT_MEDIA",
+            "media_references": {"DEFAULT_MEDIA": {
+                "OTIO_SCHEMA": "ExternalReference.1", "name": sound.path.name, "target_url": str(sound.path), "available_range": length,
+            }},
+        })
+        position = sound.frame + sound.length
+    return found
+
+
+def _marker(marker: Pin, frame: int, rate: Fraction) -> dict:
     return {
         "OTIO_SCHEMA": "Marker.2", "name": marker.kind, "color": MARKER_COLORS[marker.kind].upper(),
         "marked_range": _time_range(frame, 1, rate), "metadata": {"Resolve_OTIO": {"Note": marker.note}},
