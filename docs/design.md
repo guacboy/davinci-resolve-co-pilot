@@ -23,7 +23,7 @@ markers with notes, and intro and voiceover scripts. It never places music or ap
   before it and holds all edits of the director, so the versions are the patch log.
 - Resolve changes only through `validate_plan`, `patch_plan` and `build_timeline`.
 - Every build exports a `.drp` backup first and creates a new timeline. It never edits an existing one.
-- Dead air requires a silent mic track and no notable event on the game track.
+- Dead air requires a silent mic track. In pauses over 2 seconds it also requires no notable event on the game track.
 - Cuts keep 100 to 200 ms of padding.
 - Every plan and training example records its schema version, style guide version and planner model.
 - A plan stores the recordings it was made for, with file size and time, and builds only with those.
@@ -52,7 +52,10 @@ Both are ignored by git and have a committed example.
 ## Dead air
 
 1. Quiet mic ranges are found by loudness. A recognized word inside one ends it, so quiet speech stays.
-2. Game events are ranges clearly louder than the game track usually is. They are never cut.
+   Speech recognition stretches some words over the pause next to them. Those are first shortened to where they are heard,
+   with a limit 18 dB lower so soft speech stays. The transcript keeps both the recognized and the exact times.
+2. Game events are ranges clearly louder than the game track usually is. They stay, except in a pause of up to
+   2 seconds, because a fast pace matters more there.
 3. What remains is cut, minus the padding on each side that borders kept material.
 
 The project must be open in Resolve. The builder never switches projects or changes project settings.

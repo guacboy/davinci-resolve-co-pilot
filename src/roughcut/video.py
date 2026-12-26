@@ -15,7 +15,7 @@ from roughcut.plan.sounds import place_sounds
 from roughcut.plan.spans import Span, plan_pins, plan_spans
 from roughcut.plan.store import latest_version
 from roughcut.plan.validate import validate_plan
-from roughcut.planners.silence_baseline import MIN_CUT_SECONDS, keep_ranges, make_plan
+from roughcut.planners.silence_baseline import draft_ranges, make_plan
 from roughcut.resolve.build_timeline import build_timeline
 from roughcut.resolve.otio import write_otio
 from roughcut.schemas.chunk_index import ChunkIndex, RecordingIndex, Transcript, Word
@@ -95,12 +95,11 @@ class Video:
         )
 
     def _words(self, recording: Recording) -> list[Word]:
-        return Transcript.load(Transcript.path(self.workspace, recording)).words
+        return Transcript.load(Transcript.path(self.workspace, recording)).best_words
 
 
 def _dead_air(item: RecordingIndex, padding: float) -> list[Interval]:
-    duration = item.recording.duration
-    return subtract([(0.0, duration)], keep_ranges(item.mic_silences, item.game_events, duration, padding, MIN_CUT_SECONDS))
+    return subtract([(0.0, item.recording.duration)], draft_ranges(item, padding))
 
 
 def scan_sounds(config: Config, kind: str) -> tuple[SoundLibrary, list[str]]:

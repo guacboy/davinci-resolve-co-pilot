@@ -2,6 +2,7 @@ import random
 
 import pytest
 
+from roughcut.intervals import merge
 from roughcut.planners.silence_baseline import keep_ranges, make_plan
 from roughcut.schemas.chunk_index import ChunkIndex, RecordingIndex
 
@@ -33,6 +34,29 @@ def test_keep_ranges(silences, events, expected):
     assert kept == [pytest.approx(pair) for pair in expected]
 
 
+@pytest.mark.parametrize(("silences", "events", "expected"), [
+    pytest.param([(4, 6)], [(4.5, 5)], [(0, 4.15), (5.85, 10)], id="exactly the limit"),
+    pytest.param([(4, 6.01)], [(4.5, 5)], [(0, 4.15), (4.35, 5.15), (5.86, 10)], id="just over the limit"),
+    pytest.param([(4, 5)], [(3, 7)], [(0, 4.15), (4.85, 10)], id="event on both sides"),
+    pytest.param([(3, 4), (5, 9)], [(3.5, 6)], [(0, 3.15), (3.85, 6.15), (8.85, 10)], id="event from a short into a long silence"),
+    pytest.param([(3, 4.5), (4.5, 6)], [(4, 5)], [(0, 3.15), (3.85, 5.15), (5.85, 10)], id="touching silences are one long one"),
+    pytest.param([(3, 4.5), (4.6, 6)], [(4, 5)], [(0, 3.15), (4.35, 4.75), (5.85, 10)], id="silences with a sound between"),
+    pytest.param([(0, 1.5)], [(0, 1)], [(1.35, 10)], id="start of the recording"),
+    pytest.param([(8.5, 12)], [(9, 10)], [(0, 8.65)], id="end of the recording"),
+])
+def test_loud_game_does_not_keep_a_short_pause(silences, events, expected):
+    kept = keep_ranges(silences, events, 10, PADDING, short_pause=2.0)
+    assert kept == [pytest.approx(pair) for pair in expected]
+
+
+@pytest.mark.parametrize("window", [200, 202, 206, 207])
+def test_short_pause_limit_is_the_same_everywhere(window):
+    """Times are multiples of 10 ms with float noise, like the ones the loudness measurement returns."""
+    start, end = window * 0.01, (window + 200) * 0.01
+    kept = keep_ranges([(start, end)], [(start + 0.8, start + 1.2)], 100, PADDING, short_pause=2.0)
+    assert kept == [pytest.approx((0, start + 0.15)), pytest.approx((end - 0.15, 100))]
+
+
 def test_odd_arguments():
     assert keep_ranges([(0, 1)], [], 0, PADDING) == []
     assert keep_ranges([(4, 6)], [], 10, 0) == [(0, 4), (6, 10)]
@@ -40,21 +64,25 @@ def test_odd_arguments():
         keep_ranges([], [], 10, -0.1)
 
 
-def test_random_input_never_loses_sound():
+@pytest.mark.parametrize("short_pause", [0.0, 2.0])
+def test_random_input_never_loses_sound(short_pause):
     source = random.Random(7)
     for _ in range(300):
         silences, events = (
             [(start, start + source.uniform(0, 3)) for start in (source.uniform(-2, 11) for _ in range(source.randrange(6)))]
             for _ in range(2)
         )
-        kept = keep_ranges(silences, events, 10, PADDING)
+        kept = keep_ranges(silences, events, 10, PADDING, short_pause=short_pause)
+        inside = merge((max(start, 0), min(end, 10)) for start, end in silences)
+        long = [(start, end) for start, end in inside if end - start > short_pause]
         edges = [edge for pair in kept for edge in pair]
         assert edges == sorted(set(edges)), "ranges must be sorted, apart and not empty"
         assert all(0 <= edge <= 10 for edge in edges)
         for moment in (step / 50 for step in range(501)):
-            silent = any(start < moment < end for start, end in silences)
+            silent = any(start < moment < end for start, end in merge(silences))
+            in_long = any(start < moment < end for start, end in long)
             event = any(start < moment < end for start, end in events)
-            if event or not silent:
+            if event and in_long or not silent:
                 assert any(start <= moment <= end for start, end in kept), (moment, silences, events)
 
 

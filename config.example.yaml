@@ -13,9 +13,9 @@ workspace_dir: "./workspace"
 # Optional. These are the defaults.
 dead_air:
   mic_silence_db: -42.0      # quieter than this counts as silence, unless words are recognized
-  min_silence_seconds: 0.7   # shorter pauses stay
-  game_event_db: 9.0         # this much louder than usual counts as a game event and is kept
-  padding_ms: 150            # kept on each side of a cut, 100 to 200
+  min_silence_seconds: 0.4   # shorter pauses stay
+  game_event_db: 9.0         # this much louder than usual counts as a game event. Kept in pauses over 2 s
+  padding_ms: 100            # kept on each side of a cut, 100 to 200
 
 transcription:
   model: "large-v3-turbo"

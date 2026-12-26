@@ -23,7 +23,12 @@ class Transcript(StoredRecord):
     modified_ns: int
     model: str
     language: str
-    words: list[Word]
+    words: list[Word]  # as recognized
+    exact_words: list[Word] | None = None  # without the pauses inside words, which depend on the settings
+
+    @property
+    def best_words(self) -> list[Word]:
+        return self.words if self.exact_words is None else self.exact_words
 
     @staticmethod
     def path(workspace: Path, recording: Recording) -> Path:
