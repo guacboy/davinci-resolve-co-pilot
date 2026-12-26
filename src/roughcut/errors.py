@@ -25,8 +25,12 @@ class StyleGuideError(RoughcutError):
     """The style guide snapshot is missing or was not accepted."""
 
 
-class SummaryError(RoughcutError):
-    """The local model cannot write chapter summaries."""
+class LocalModelError(RoughcutError):
+    """The language model on this computer cannot be used."""
+
+
+class TrainingError(RoughcutError):
+    """There is nothing to train on or to compare."""
 
 
 class ResolveUnavailable(RoughcutError):

@@ -84,11 +84,19 @@ class Transcription(Settings):
     language: str = "en"
 
 
-class Summarizer(Settings):
-    """A small local model that writes a sentence or two about each chapter."""
-
+class ModelFiles(Settings):
     server: Folder  # llama-server from llama.cpp
     model: Folder  # a .gguf file
+
+
+class Summarizer(ModelFiles):
+    """A small local model that writes a sentence or two about each chapter."""
+
+
+class LocalPlanner(ModelFiles):
+    """The model that makes plans on this computer."""
+
+    adapter: OptionalFolder = None  # what training on the user's edits added, also a .gguf file
 
 
 class ReferenceVideo(Settings):
@@ -111,6 +119,7 @@ class Config(Settings):
     dead_air: DeadAir = DeadAir()
     transcription: Transcription = Transcription()
     summarizer: Summarizer | None = None  # without it, chapters show their first words
+    local_planner: LocalPlanner | None = None
     references: list[Reference] = []
 
     @field_validator("references")

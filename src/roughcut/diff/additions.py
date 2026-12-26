@@ -6,7 +6,7 @@ from math import inf
 
 from roughcut.diff.moments import distance, footage_at, sound_clips
 from roughcut.schemas.diff_report import DiffReport, ScriptResult, SoundChange
-from roughcut.schemas.edit_plan import EditPlan, Sfx, Voiceover
+from roughcut.schemas.edit_plan import SCRIPT_TO_WRITE, EditPlan, Sfx, Voiceover
 from roughcut.schemas.final_cut import Clip, VoiceoverTake
 
 SAME_MOMENT_SECONDS = 0.25
@@ -18,7 +18,7 @@ MOST_LINES = 8
 
 def compare_sounds(planned: list[Sfx], clips: list[Clip]) -> list[SoundChange]:
     """Compared with where the planned footage is now, so other cuts before a sound do not count as moving it."""
-    open_plan, open_used = list(planned), _used_sounds(clips)
+    open_plan, open_used = list(planned), used_sounds(clips)
     changes = []
 
     def pair(change: str, longest: float, fits: Callable[[Sfx, Clip], bool]) -> None:
@@ -60,7 +60,7 @@ def _file(clip: Clip) -> str:
     return clip.file or clip.name
 
 
-def _used_sounds(clips: list[Clip]) -> list[Clip]:
+def used_sounds(clips: list[Clip]) -> list[Clip]:
     """One entry per sound, also when the user split it."""
     sounds = sound_clips(clips, "sfx")
     return [
@@ -84,7 +84,7 @@ def compare_scripts(plan: EditPlan, takes: list[VoiceoverTake], clips: Sequence[
         share, name = max(shares, key=lambda entry: entry[0], default=(0.0, None))
         if share < SAME_SCRIPT:
             # Rewritten completely, but recorded for the same moment.
-            open_scripts = [(_seconds_away(take, item, clips), item.id) for item in plan.voiceovers if not spoken[item.id]]
+            open_scripts = [(seconds_away(take, item, clips), item.id) for item in plan.voiceovers if not spoken[item.id]]
             away, name = min(open_scripts, default=(inf, None))
             name = name if away <= LONGEST_MOVE_SECONDS else None
         if name is None:
@@ -94,12 +94,13 @@ def compare_scripts(plan: EditPlan, takes: list[VoiceoverTake], clips: Sequence[
     results = []
     for name, text in scripts:
         wanted, said = _plain_words(text), spoken[name]
-        rewritten = round(1 - 2 * _common(said, wanted) / (len(said) + len(wanted)), 2) if said else None
+        has_script = bool(said) and text != SCRIPT_TO_WRITE
+        rewritten = round(1 - 2 * _common(said, wanted) / (len(said) + len(wanted)), 2) if has_script else None
         results.append(ScriptResult(id=name, recorded=bool(said), rewritten=rewritten))
     return results, unscripted
 
 
-def _seconds_away(take: VoiceoverTake, planned: Voiceover, clips: Sequence[Clip]) -> float:
+def seconds_away(take: VoiceoverTake, planned: Voiceover, clips: Sequence[Clip]) -> float:
     """On the timeline or in the same footage. On both sides of a cut, the footage can be minutes apart."""
     in_footage = abs(take.at - planned.at) if take.recording == planned.recording else inf
     on_timeline = distance(clips, planned.recording, planned.at, take.start)
@@ -123,7 +124,7 @@ def report_lines(report: DiffReport) -> list[str]:
         lines += [f"  {_sound_line(sound)}" for sound in report.sounds[:MOST_LINES]]
     if report.scripts:
         states = (
-            f"{script.id} {f'{script.rewritten:.0%} rewritten' if script.recorded else 'not recorded'}" for script in report.scripts[:MOST_LINES]
+            f"{script.id} {_script_state(script)}" for script in report.scripts[:MOST_LINES]
         )
         lines.append(f"scripts: {', '.join(states)}")
     if report.unscripted_voiceovers:
@@ -131,6 +132,12 @@ def report_lines(report: DiffReport) -> list[str]:
     if report.suggestions:
         lines += ["ideas for the style guide, the user decides:", *(f"  {suggestion}" for suggestion in report.suggestions)]
     return lines
+
+
+def _script_state(script: ScriptResult) -> str:
+    if not script.recorded:
+        return "not recorded"
+    return "recorded" if script.rewritten is None else f"{script.rewritten:.0%} rewritten"
 
 
 def _sound_line(sound: SoundChange) -> str:

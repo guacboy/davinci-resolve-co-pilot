@@ -38,7 +38,7 @@ Both are ignored by git and have a committed example.
 
 | File | Keys |
 |---|---|
-| `config.yaml` | `library.sfx_dir`, `library.music_dir`, `library.png_dir`, `library.green_screen_dir`, `workspace_dir`, `dead_air.mic_silence_db`, `dead_air.min_silence_seconds`, `dead_air.game_event_db`, `dead_air.padding_ms`, `transcription.model`, `transcription.language`, `summarizer.server`, `summarizer.model`, `references` |
+| `config.yaml` | `library.sfx_dir`, `library.music_dir`, `library.png_dir`, `library.green_screen_dir`, `workspace_dir`, `dead_air.mic_silence_db`, `dead_air.min_silence_seconds`, `dead_air.game_event_db`, `dead_air.padding_ms`, `transcription.model`, `transcription.language`, `summarizer.server`, `summarizer.model`, `local_planner.server`, `local_planner.model`, `local_planner.adapter`, `references` |
 | `projects/<video_id>.yaml` | `video_id`, `resolve_project_name`, `raw_footage_dir`, `voiceover_dir`, `final_video_dir`, `recording_order` |
 
 - Configured folders are read in place and never modified.
@@ -168,6 +168,32 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
 - An answer has at most about 14,000 characters and says how to get the rest. `director_log.jsonl` counts the characters
   and estimated tokens of every call. There is no limit per video yet.
 
+## Local planner
+
+`roughcut plan --planner local_model` first saves the draft of the silence baseline, then a plan from a language model on
+this computer. Training is not built yet, so without an adapter its decisions are close to arbitrary.
+
+- The model reads one part at a time: a chapter, or at most 60 rows of it. A row is a block that the draft keeps. It also
+  gets the first 6,000 characters of the style guide, the sound effects, the aims and the chapter summary.
+- It answers with row numbers: `cut`, `sfx` (row, seconds, file) and `voiceovers`. A JSON schema only allows rows and
+  files that exist, so every answer can be used. Sounds and voiceovers on footage that is cut are left out.
+- It decides about whole sentences. In a test with made-up edits, right answers gave the edit back exactly.
+- It cannot bring back dead air, and for voiceovers it only marks the place.
+
+**Training examples.** `roughcut dataset` writes one example per part of every finished edit. A block counts as cut when
+less than half of what the draft kept of it is in the finished edit. The examples are always made again from the index and
+`final_cut.json`, so they need no migration.
+
+**Evaluation.** `roughcut evaluate` compares the newest valid plan of every planner and model with the finished edits.
+
+- The newest fifth of the videos, at least one, is held out. Only these count in the table, and training skips them.
+- Kept and cut footage is compared by seconds. A sound effect counts as right when it is the same file within 1 second, a voiceover within 5.
+- Manual edits are parts cut or brought back, and sounds and voiceovers that changed. The minutes saved assume 10 seconds
+  per edit compared with starting from nothing. That is an assumption, not a measurement.
+- It warns when planners were run on different videos, when one planner used more than one model, and when fewer than
+  three videos are held out.
+- A video that shares recordings with another one is left out, so no footage is both trained on and tested with.
+
 ## Sound library
 
 `roughcut library` lists the sounds in `library.sfx_dir` and `library.music_dir`, with subfolders, in
@@ -202,7 +228,7 @@ so the user can see that nothing is missing. Plans and labels store the version 
 
 ```
 src/roughcut/
-  config.py, errors.py, intervals.py, timebase.py, cli.py
+  config.py, errors.py, intervals.py, timebase.py, local_model.py, video.py, cli.py
   schemas/  media/  ingest/  profiler/  planners/  plan/
   resolve/     only bridge.py imports DaVinciResolveScript
   diff/  mcp_server/  training/  evaluation/
@@ -224,7 +250,8 @@ generated media. "Proven" needs real videos and stays open until then.
 | 3 | Reference profiler | Metrics match generated videos with known cuts | Each metric has a measured error on the user's videos |
 | 4a | MCP server and director | A plan round trip works on generated footage | One real video is directed in one chat within the token budget |
 | 4b | Director extras: sound effects, scripts, style guide sync | Placement and sync work on generated files | A published video used them |
-| 5 | Local planner (QLoRA) and comparison | Training, serving and evaluation run end to end on generated data | It beats the silence baseline on held-out real videos |
+| 5a | Local planner without training, training examples and evaluation | Made-up edits come back from the labels, and the table is right for them | A finished video gives examples and a table |
+| 5b | Training (QLoRA) | Training, serving and evaluation run end to end on generated data | It beats the silence baseline on held-out real videos |
 | 6 | Optional retrieval and dashboard | Runs on generated data | Useful on real data |
 
 Results from generated data show that the code works. They are never reported as model quality.
