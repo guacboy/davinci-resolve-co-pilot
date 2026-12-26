@@ -24,7 +24,7 @@ markers with notes, and intro and voiceover scripts. It never places music or ap
 - Resolve changes only through `validate_plan`, `patch_plan` and `build_timeline`.
 - Every build exports a `.drp` backup first and creates a new timeline. It never edits an existing one.
 - Dead air requires a silent mic track. In pauses over 2 seconds it also requires no notable event on the game track.
-- Cuts keep 100 to 200 ms of padding.
+- Cuts keep 20 to 200 ms of padding, 40 ms unless the settings say otherwise.
 - Every plan and training example records its schema version, style guide version and planner model.
 - A plan stores the recordings it was made for, with file size and time, and builds only with those.
 - Labels come from the final cut against the raw footage, never against the planner's draft.
@@ -53,7 +53,9 @@ Both are ignored by git and have a committed example.
 
 1. Quiet mic ranges are found by loudness. A recognized word inside one ends it, so quiet speech stays.
    Speech recognition starts many words too early and stretches some over the pause next to them. Those are first shortened to where they are heard,
-   with a limit 18 dB lower so soft speech stays. The transcript keeps both the recognized and the exact times.
+   with a limit 18 dB lower so soft speech stays. Of breaths and other sound 8 dB below the normal limit, at most 0.1 s stays at
+   each end of a word, unless the whole word is quiet. Then a word gets up to 0.5 s of the louder sound that touches it,
+   because some are recognized too late, and a cut would clip them. The transcript keeps both the recognized and the exact times.
 2. Game events are ranges clearly louder than the game track usually is. They stay, except in a pause of up to
    2 seconds, because a fast pace matters more there.
 3. What remains is cut, minus the padding on each side that borders kept material.

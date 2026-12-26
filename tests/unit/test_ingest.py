@@ -10,12 +10,14 @@ import pytest
 from fakes import FakeTranscriber
 
 from roughcut.config import DeadAir
+from roughcut.ingest import index as ingest_index
 from roughcut.ingest import transcribe
 from roughcut.ingest.index import _without_pauses, index_recording
 from roughcut.ingest.segments import make_segments
 from roughcut.ingest.transcribe import Transcriber, split_points
 from roughcut.media.audio import SAMPLE_RATE
 from roughcut.media.probe import probe_recording
+from roughcut.plan.blocks import make_blocks
 from roughcut.planners.silence_baseline import draft_ranges, keep_ranges
 from roughcut.schemas.chunk_index import Transcript, Word
 
@@ -283,7 +285,7 @@ def test_trying_another_loudness_does_not_damage_the_words(index_talk, transcrip
     pytest.param("between(t,1.5,2.5)", {}, 2.5, id="soft end of a word"),
     pytest.param("1", {}, 3.4, id="noisy mic"),
     pytest.param("0", {}, 1.5, id="silence"),
-    pytest.param("0", {"mic_silence_db": -90}, 3.4, id="lower limit below the quietest level"),
+    pytest.param("0", {"mic_silence_db": -90}, 1.6, id="lower limit below the quietest level"),
 ])
 def test_sound_that_is_too_soft_for_the_mic_still_belongs_to_a_word(make_obs_file, index_copy, transcript, tmp_path, murmur, settings, end):
     """The murmur is at -50 dB, between the limit for silence (-42) and the one inside words (-60)."""
@@ -292,3 +294,79 @@ def test_sound_that_is_too_soft_for_the_mic_still_belongs_to_a_word(make_obs_fil
     [spoken] = Transcript.load(transcript).best_words
     assert (spoken.start, spoken.end) == pytest.approx((1, end), abs=0.03)
     assert draft_ranges(found, 0.1) == [pytest.approx((0.9, end + 0.1), abs=0.03)]
+
+
+LOUD, SOFT, BREATH = -20, -45, -55  # louder than mic_silence_db, a little below it, and what counts as a breath
+
+
+@pytest.fixture
+def heard(silent_mic, index_copy, transcript, monkeypatch):
+    """Word times after ingest of a 6 s recording. The mic is silent outside the sounds, given as (start, end, dB)."""
+    index = index_copy(silent_mic)
+    monkeypatch.setattr(ingest_index, "find_scene_changes", lambda _recording: [])
+    monkeypatch.setattr(ingest_index, "decode_tracks", lambda *_: ("mic", "game"))
+
+    def ingest(words, sounds, background=-100.0):
+        levels = {"mic": np.full(600, float(background)), "game": np.full(600, -100.0)}
+        for start, end, level in sounds:
+            levels["mic"][round(start * 100):round(end * 100)] = level
+        monkeypatch.setattr(ingest_index, "measure_levels", lambda samples, _duration: levels[samples])
+        found = index(FakeTranscriber(words=words))
+        return [(item.start, item.end) for item in Transcript.load(transcript).best_words], found
+
+    return ingest
+
+
+@pytest.mark.parametrize(("words", "sounds", "expected"), [
+    pytest.param([(1.3, 1.8)], [(1, 1.8, LOUD)], [(1, 1.8)], id="recognized too late"),
+    pytest.param([(1, 1.5)], [(1, 1.8, LOUD)], [(1, 1.8)], id="ends too early"),
+    pytest.param([(2, 2.5)], [(1, 4, LOUD)], [(1.5, 3)], id="long laughter around a word"),
+    pytest.param([(2, 2.5)], [(1, 1.8, LOUD), (2, 2.5, LOUD), (2.7, 3, LOUD)], [(2, 2.5)], id="sound after a pause is not part of it"),
+    pytest.param([(1.4, 1.8)], [(1, 1.1, LOUD), (1.19, 1.8, LOUD)], [(1, 1.8)], id="closed lips inside a word"),
+    pytest.param([(0.3, 0.8), (5.4, 5.8)], [(0, 0.8, LOUD), (0.2, 0.21, -30), (5.4, 6, LOUD), (5.9, 5.91, -30)], [(0, 0.8), (5.4, 6)], id="edges of the recording"),
+    pytest.param([(1, 1.5), (2, 2.5)], [(1, 2.5, LOUD), (1.7, 1.71, -30)], [(1, 1.705), (1.705, 2.5)], id="divided where it is quietest"),
+    pytest.param([(1, 1.5), (4.5, 5)], [(1, 5, LOUD), (3, 3.01, -30)], [(1, 2), (4, 5)], id="too much sound between two words"),
+    pytest.param([(1, 1.5), (3, 3.5)], [(1, 1.8, LOUD), (2.7, 3.5, LOUD)], [(1, 1.8), (2.7, 3.5)], id="pause between two words"),
+    pytest.param([(1, 1.5), (1.5, 2)], [(0.8, 2.2, LOUD)], [(0.8, 1.5), (1.5, 2.2)], id="words that touch"),
+    pytest.param([(1, 1.6), (1.5, 2)], [(0.8, 2.2, LOUD)], [(0.8, 1.6), (1.5, 2.2)], id="overlapping words"),
+    pytest.param([(1, 3), (1.5, 1.6), (3.4, 4)], [(0.8, 4.2, LOUD), (3.2, 3.21, -30)], [(0.8, 3.205), (1.5, 1.6), (3.205, 4.2)], id="word inside another"),
+    pytest.param([(3, 3.5), (1, 1.5)], [(0.8, 1.5, LOUD), (2.8, 3.5, LOUD)], [(2.8, 3.5), (0.8, 1.5)], id="unsorted words"),
+    pytest.param([(1.2, 1.2)], [(1, 1.4, LOUD)], [(1, 1.4)], id="no length"),
+    pytest.param([(5.8, 6.4)], [(5.5, 6, LOUD)], [(5.5, 6.4)], id="ends after the recording"),
+    pytest.param([(1, 1.8)], [(1, 1.08, BREATH), (1.08, 1.8, LOUD)], [(1, 1.8)], id="soft first consonant"),
+    pytest.param([(1, 2.5)], [(1, 1.5, BREATH), (1.5, 2, LOUD), (2, 2.5, BREATH)], [(1.4, 2.1)], id="breaths on both sides"),
+    pytest.param([(1, 2.5)], [(1, 1.5, SOFT), (1.5, 2, LOUD), (2, 2.5, SOFT)], [(1, 2.5)], id="soft speech on both sides"),
+    pytest.param([(1, 1.8)], [(1, 1.8, BREATH)], [(1, 1.8)], id="quiet as a whole"),
+    pytest.param([(1, 1.8)], [(1, 1.8, BREATH), (1.3, 1.34, LOUD)], [(1, 1.8)], id="quiet word and a click"),
+    pytest.param([(1, 1.8)], [(1, 1.8, BREATH), (1.3, 1.36, SOFT)], [(1, 1.8)], id="quiet word with a slightly louder moment"),
+    pytest.param([], [(1, 4, LOUD)], [], id="no words"),
+])
+def test_word_times_follow_the_sound(heard, words, sounds, expected):
+    spoken = [word(*times) for times in words]
+    times, found = heard(spoken, sounds)
+    assert times == expected
+    assert heard(spoken, sounds) == (times, found)  # nothing moves further when ingest runs again
+
+
+def test_mic_that_is_never_quiet(heard):
+    """Without any pause a word gets at most 0.5 s on each side, and nothing is cut."""
+    times, found = heard([word(1, 1.5), word(4, 4.5)], [], background=-30)
+    assert times == [(0.5, 1.505), (3.5, 5)]
+    assert draft_ranges(found, 0.04) == [(0, 6)]
+
+
+def test_sound_is_shared_with_a_filler_word(heard):
+    """The filler takes what is before the quietest moment, so cutting it does not clip the next word."""
+    times, found = heard([word(1, 1.4, "Um,"), word(2, 2.5, "Pickaxe.")], [(1, 2.5, LOUD), (1.7, 1.71, -30)])
+    assert times == [(1, 1.705), (1.705, 2.5)]
+    assert [(part.start, part.end, part.text) for part in found.segments] == [(1.7, 2.5, "Pickaxe.")]
+
+
+def test_word_recognized_too_late_is_whole_when_the_sentence_before_it_is_cut(heard):
+    """"Pickaxe." started 0.3 s after its sound, so its beginning went with the sentence before it."""
+    words = [word(1, 2, "Okay."), word(2.8, 3.4, "Pickaxe.")]
+    times, _ = heard(words, [(1, 2, LOUD), (2.5, 3.4, LOUD)])
+    exact = [spoken.model_copy(update={"start": start, "end": end}) for spoken, (start, end) in zip(words, times)]
+    before, after, _gap = make_blocks("rec01", 6, exact, 0.04)
+    assert before.end == pytest.approx(2.46)
+    assert after.words[0].start == 2.5

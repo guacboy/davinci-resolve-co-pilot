@@ -59,7 +59,7 @@ def test_cut_builds_the_expected_timeline(run, resolve, raw, tmp_path):
     before = {path.name: (path.stat().st_size, path.stat().st_mtime_ns) for path in raw.iterdir()}
     assert run("cut") == 0
     placed = [(item.source_start, item.source_end) for item in resolve.current.tracks["video"][1]]
-    assert placed == [(0, 66), (174, 240), (0, 66)]  # 100 ms of padding is 6 frames
+    assert placed == [(0, 62), (178, 240), (0, 62)]  # 40 ms of padding is 2.4 frames
     assert resolve.current.name == "my-video edit_plan_v001"
     assert {path.name: (path.stat().st_size, path.stat().st_mtime_ns) for path in raw.iterdir()} == before
     assert sorted(path.name for path in (tmp_path / "work" / "my-video").iterdir()) == [
@@ -160,7 +160,7 @@ def test_diff_of_an_untouched_build_equals_the_plan(run, resolve, workspace, cap
     final, report = final_and_report(workspace)
     keep = json.loads((workspace / "plans" / "edit_plan_v001.json").read_text(encoding="utf-8"))["keep"]
     assert [(item["recording"], item["start"], item["end"]) for item in final["kept"]] == [
-        (item["recording"], pytest.approx(item["start"]), pytest.approx(item["end"])) for item in keep
+        (item["recording"], *(pytest.approx(round(item[edge] * 60) / 60) for edge in ("start", "end"))) for item in keep  # whole frames
     ]
     assert final["shown"] == final["kept"]
     assert (final["repeated"], final["mic_only"], report["added"]) == ([], [], {})
