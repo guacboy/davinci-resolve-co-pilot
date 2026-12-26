@@ -1,6 +1,7 @@
 """Build the chunk index of a video from its recordings."""
 
 import tempfile
+from bisect import bisect_right
 from collections.abc import Callable
 from pathlib import Path
 
@@ -16,6 +17,9 @@ from roughcut.schemas.chunk_index import RecordingIndex, Transcript, Word
 from roughcut.schemas.recording import Recording
 
 SHORTEST_WORD_SECONDS = 0.2  # Whisper gives some words no length at all
+PAUSE_IN_WORD_SECONDS = 0.3  # Whisper stretches some words over the pause next to them
+QUIETER_IN_WORD_DB = 18.0  # below mic_silence_db. Softly spoken parts of a word are louder than this
+SHORTEST_SOUND_SECONDS = 0.05  # with less sound than this, a word is too quiet to say where it is
 
 
 def index_recording(recording: Recording, settings: DeadAir, transcriber: Transcriber, workspace: Path) -> RecordingIndex:
@@ -26,7 +30,12 @@ def index_recording(recording: Recording, settings: DeadAir, transcriber: Transc
     game_events = find_events(measure_levels(game, recording.duration), settings.game_event_db)
     quiet = find_silences(mic_levels, settings.mic_silence_db)
     stamp = recording.file_size, recording.modified_ns
-    words = cached_words(stamp, lambda: transcriber.words(mic, quiet), transcriber, Transcript.path(workspace, recording))
+    path = Transcript.path(workspace, recording)
+    recognized = cached_words(stamp, lambda: transcriber.words(mic, quiet), transcriber, path)
+    words = _without_pauses(recognized, find_silences(mic_levels, settings.mic_silence_db - QUIETER_IN_WORD_DB))
+    transcript = Transcript.load(path)
+    if transcript.best_words != words:  # the later steps read the word times from this file
+        transcript.model_copy(update={"exact_words": words}).save(path)
     return RecordingIndex(
         recording=recording,
         mic_silences=_without_speech(quiet, words, settings.min_silence_seconds),
@@ -37,10 +46,32 @@ def index_recording(recording: Recording, settings: DeadAir, transcriber: Transc
     )
 
 
+def _without_pauses(words: list[Word], quiet: list[Interval]) -> list[Word]:
+    """Shorten words to where they can be heard. A word that is quiet as a whole stays as it is."""
+    ends = [end for _, end in quiet]
+    exact = []
+    for word in words:
+        pauses = []
+        for start, end in quiet[bisect_right(ends, word.start):]:
+            if start >= word.end:
+                break
+            pauses.append((max(start, word.start), min(end, word.end)))
+        pauses = [(start, end) for start, end in pauses if _lasts(start, end, PAUSE_IN_WORD_SECONDS)]
+        heard = subtract([(word.start, word.end)], pauses) if pauses else []
+        start, end = max(heard, key=lambda part: part[1] - part[0], default=(0.0, 0.0))
+        is_clear = _lasts(start, end, SHORTEST_SOUND_SECONDS)
+        exact.append(word.model_copy(update={"start": round(start, 3), "end": round(end, 3)}) if is_clear else word)
+    return exact
+
+
 def _without_speech(quiet: list[Interval], words: list[Word], min_seconds: float) -> list[Interval]:
     """A word that is quieter than the threshold still counts as speech."""
     silences = subtract(quiet, [_word_range(word) for word in words])
-    return [(start, end) for start, end in silences if end - start >= min_seconds]
+    return [(start, end) for start, end in silences if _lasts(start, end, min_seconds)]
+
+
+def _lasts(start: float, end: float, seconds: float) -> bool:
+    return round(end - start, 6) >= seconds  # rounding hides float noise, which depends on the position
 
 
 def _word_range(word: Word) -> Interval:

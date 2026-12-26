@@ -177,6 +177,25 @@ def test_words_that_changed_since_the_plan(desk):
         desk.ask("get_chunk_index")
 
 
+def test_stretched_word_that_was_corrected_since_the_plan(desk):
+    stretched = [*LINES[:3], LINES[3].model_copy(update={"end": 4.0}), *LINES[4:]]
+    desk.ingest((stretched, 100))
+    desk.patch(1, CUT_FIRST)
+    desk.ingest((LINES, 100))
+    with pytest.raises(PlanError, match="transcribed again since the newest plan, run the plan command for a new draft"):
+        desk.patch(2, CUT_FIRST)
+    assert desk.plan_names() == ["edit_plan_v001.json", "edit_plan_v002.json"]
+
+
+def test_keeping_a_sentence_leaves_a_loud_short_pause_out(desk):
+    desk.ingest(([*say("Left.", 1), *say("Right.", 2.8)], 10))
+    index = desk.video.load_index()
+    loud = index.recordings[0].model_copy(update={"game_events": [(1.5, 2.5)]})
+    index.model_copy(update={"recordings": [loud]}).save(desk.video.index_path)
+    desk.patch(1, CUT_FIRST | {"action": "keep"}, CUT_FIRST | {"id": "rec01_seg_0002", "action": "keep"})
+    assert desk.kept(1) == desk.kept(2) == [(0.85, 1.45), (2.65, 3.25)]
+
+
 def test_recordings_that_changed_since_the_plan(desk):
     desk.patch(1, CUT_FIRST)
     desk.ingest((LINES, 100), (LINES, 100))

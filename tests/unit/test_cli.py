@@ -59,7 +59,7 @@ def test_cut_builds_the_expected_timeline(run, resolve, raw, tmp_path):
     before = {path.name: (path.stat().st_size, path.stat().st_mtime_ns) for path in raw.iterdir()}
     assert run("cut") == 0
     placed = [(item.source_start, item.source_end) for item in resolve.current.tracks["video"][1]]
-    assert placed == [(0, 69), (171, 240), (0, 69)]  # 150 ms of padding is 9 frames
+    assert placed == [(0, 66), (174, 240), (0, 66)]  # 100 ms of padding is 6 frames
     assert resolve.current.name == "my-video edit_plan_v001"
     assert {path.name: (path.stat().st_size, path.stat().st_mtime_ns) for path in raw.iterdir()} == before
     assert sorted(path.name for path in (tmp_path / "work" / "my-video").iterdir()) == [

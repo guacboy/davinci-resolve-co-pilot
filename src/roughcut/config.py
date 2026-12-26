@@ -74,9 +74,9 @@ class Library(Settings):
 
 class DeadAir(Settings):
     mic_silence_db: float = Field(-42.0, ge=-90, le=0)
-    min_silence_seconds: float = Field(0.7, ge=0.2, le=30)
+    min_silence_seconds: float = Field(0.4, ge=0.2, le=30)
     game_event_db: float = Field(9.0, gt=0, le=60)
-    padding_ms: int = Field(150, ge=100, le=200)
+    padding_ms: int = Field(100, ge=100, le=200)
 
 
 class Transcription(Settings):
