@@ -25,6 +25,7 @@ from roughcut.mcp_server.director import LONGEST_ANSWER, Director
 from roughcut.mcp_server.server import make_server
 from roughcut.schemas.chunk_index import ChunkIndex, RecordingIndex, Transcript, Word
 from roughcut.schemas.edit_plan import EditPlan
+from roughcut.schemas.sound_library import SoundLibrary
 from roughcut.video import Video
 
 LINES = [*say("First we go left.", 1), *say("Then it explodes.", 12), *say("Game over.", 80)]
@@ -485,6 +486,19 @@ def test_sound_library_is_searched_and_comes_in_parts(desk):
             break
         start = lines[-1].partition("start_at ")[2]
     assert len(names) == len(set(names)) == 250
+
+
+def test_suggested_tags_are_marked_as_a_guess(desk):
+    desk.add_sounds(a=1, b=1, c=1)
+    desk.ask("get_sfx_library")
+    path = desk.workspace.parent / "library" / "sfx_library.json"
+    sounds = SoundLibrary.load(path).sounds
+    tags = [None, "air horn", ""]
+    SoundLibrary(sounds=[
+        sound.model_copy(update={"suggestion": "sad trombone", "tag": tag}) for sound, tag in zip(sounds, tags, strict=True)
+    ]).save(path)
+    assert desk.ask("get_sfx_library").splitlines()[1:] == ["a.wav | 1.0 | sad trombone?", "b.wav | 1.0 | air horn", "c.wav | 1.0"]
+    assert desk.ask("get_sfx_library", search="Trombone sad").splitlines()[1:] == ["a.wav | 1.0 | sad trombone?"]
 
 
 def test_missing_library_only_matters_for_sounds(desk):

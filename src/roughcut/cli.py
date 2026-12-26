@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+from functools import cache
 from pathlib import Path
 
 from roughcut.config import Config, Project, check_folders, load_config, load_project
@@ -24,8 +25,9 @@ from roughcut.resolve.bridge import connect
 from roughcut.resolve.read_timeline import read_timeline
 from roughcut.schemas.chunk_index import Chapter, ChunkIndex, RecordingIndex
 from roughcut.schemas.final_cut import FinalCut, VoiceoverTake
+from roughcut.schemas.sound_library import SoundLibrary
 from roughcut.style_guide import style_guide_version
-from roughcut.video import Video, build_rough_cut, clock, scan_sounds
+from roughcut.video import Video, build_rough_cut, clock, scan_sounds, sound_folders, sound_list
 
 
 def ingest(video: Video) -> None:
@@ -118,13 +120,28 @@ def _voiceovers(video: Video, final: FinalCut) -> list[VoiceoverTake]:
 
 
 def library(config: Config) -> None:
-    """List the sound effects and the music."""
+    """List the sound effects and the music, and suggest tags when the packages for it are installed."""
+    try:
+        from roughcut.ingest.sound_tags import Listener, add_suggestions
+    except ImportError as error:
+        add_suggestions = None
+        print(f"no tags are suggested, because {error.name} is missing. README.md says how to install it")
+    else:
+        load = cache(Listener)  # one model for both lists
     for kind, name in (("sfx", "sound effects"), ("music", "music files")):
-        found, problems = scan_sounds(config, kind)
+        problems = scan_sounds(config, kind)[1]
+        path = sound_list(config, kind)
+        if add_suggestions:
+            try:
+                problems += add_suggestions(path, sound_folders(config)[kind], kind, load)
+            except OSError as error:  # without internet, the first download fails
+                problems.append(f"no tags are suggested: {' '.join(str(error).split())}")
+                add_suggestions = None  # the other list has the same problem
         for problem in problems:
             print(f"warning: {problem}")
-        tagged = sum(bool(sound.tag) for sound in found.sounds)
-        print(f"{len(found.sounds)} {name}, {tagged} with a tag: {config.workspace_dir / 'library' / f'{kind}_library.json'}")
+        sounds = SoundLibrary.load(path).sounds
+        tagged, suggested = sum(bool(sound.tag) for sound in sounds), sum(sound.tag is None and bool(sound.suggestion) for sound in sounds)
+        print(f"{len(sounds)} {name}, {tagged} with your tag, {suggested} with a suggested one: {path}")
 
 
 def profile(config: Config, project: Project | None) -> None:

@@ -173,8 +173,11 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
 `roughcut library` lists the sounds in `library.sfx_dir` and `library.music_dir`, with subfolders, in
 `library/sfx_library.json` and `library/music_library.json` inside the workspace. The director also gets new sound effects without it.
 
-- The user can write a `tag` for each file there. It stays when the file is renamed or replaced. Suggested tags from
-  an audio model (CLAP) are not built yet.
+- The user can write a `tag` for each file there. It stays when the file is renamed or replaced.
+- With the optional packages, CLAP listens to each new or changed file and writes a `suggestion`. It has to be clearly
+  ahead of all other tags, because most weak guesses about voice and meme clips were wrong. In the user's library of 150 sound effects,
+  37 got one, and a few of those are wrong. The director sees it with a question mark, and a `tag` replaces it.
+- Only `roughcut library` listens. The scan of the director lists new files without a suggestion.
 - Resolve cannot import `.ogg`, `.opus` and `.wma`, so these are named and left out.
 - A damaged list stops the scan, because it holds the user's tags.
 

@@ -20,6 +20,8 @@ dependencies = [
 dev = ["pytest>=9,<10"]
 # Only for the profile command. Install torch for your GPU first, see README.md
 profiler = ["demucs>=4.1,<5"]
+# Only for suggested tags in the library command. Also needs torch
+tags = ["transformers>=5.10.1,<6"]
 
 [project.scripts]
 roughcut = "roughcut.cli:main"

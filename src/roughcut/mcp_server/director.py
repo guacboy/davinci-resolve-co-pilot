@@ -146,9 +146,9 @@ class Director:
     def _get_sfx_library(self, video: Video, search: str = "", start_at: str | None = None) -> str:
         sounds = video.sfx_library().sounds
         wanted = search.lower().split()
-        found = [sound for sound in sounds if all(word in f"{sound.name} {sound.tag or ''}".lower() for word in wanted)]
-        rows = [(sound.name, f"{sound.name} | {sound.duration:.1f}{f' | {sound.tag}' if sound.tag else ''}") for sound in found]
-        header = [f"{len(found)} of {len(sounds)} sound effects: file | seconds | tag"]
+        found = [sound for sound in sounds if all(word in f"{sound.name} {sound.description}".lower() for word in wanted)]
+        rows = [(sound.name, f"{sound.name} | {sound.duration:.1f}{f' | {sound.description}' if sound.description else ''}") for sound in found]
+        header = [f"{len(found)} of {len(sounds)} sound effects: file | seconds | tag (with ? it is only guessed from the sound)"]
         return _in_parts(header, rows, start_at)
 
     def _patch_plan(
