@@ -121,7 +121,7 @@ pip install "torch>=2.14,<2.15" --index-url https://download.pytorch.org/whl/cu1
 pip install -e ".[tags]"
 ```
 
-**Sync the style guide.** After you change the video-editing skill, start a separate chat with a cheaper model and write:
+**Sync the style guide.** After you change the video-director skill, start a separate chat with a cheaper model and write:
 "Sync my style guide to roughcut." Compare the number of characters and the first and last line in the answer. Every plan
 records which version was current.
 
