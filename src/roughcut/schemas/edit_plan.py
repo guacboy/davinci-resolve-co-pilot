@@ -35,14 +35,16 @@ class Edit(Record):
     text: str | None = None  # trim: the words that stay
     start: float = Field(0.0, ge=0)  # trim: seconds removed at the start
     end: float = Field(0.0, ge=0)  # trim: seconds removed at the end
+    silences: list[tuple[float, float]] = []  # trim: silent source ranges removed inside the block
 
 
 class Marker(Record):
     """An idea or question for the user. It sits on the first kept moment of its block."""
 
     id: str = Field(pattern=BLOCK_ID)
-    kind: Literal["meme", "question", "zoom", "music", "other"]
+    kind: Literal["meme", "question", "zoom", "music", "sfx", "other"]
     note: str = Field(min_length=1, max_length=200)
+    file: str | None = None  # music: name in the music library
     recording: str
     at: float  # source seconds
 
@@ -52,6 +54,7 @@ class Sfx(Record):
 
     id: str = Field(pattern=BLOCK_ID)
     file: str  # name in the sound effects library
+    part: int = Field(1, ge=1)  # which sound of a file that holds several
     reason: str = Field(pattern=REASON)
     after: str | None = None  # words of the sentence it follows
     seconds: float = Field(0.0, ge=0)

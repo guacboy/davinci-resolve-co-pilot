@@ -4,7 +4,9 @@ import json
 import os
 import shutil
 import wave
+from functools import partial
 
+import numpy as np
 import pytest
 
 from roughcut.errors import LibraryError, PlanError
@@ -146,3 +148,44 @@ def test_other_files_with_the_time_and_size_of_a_tagged_one(scan, folder, tag):
     os.utime(folder / "whisper.wav", ns=(stamp, stamp))
     tags = {name: value[1] for name, value in found(scan()[0]).items()}
     assert (tags["boom.wav"], tags["whisper.wav"]) == ("loud", None)
+
+
+def write_beeps(path, *parts: tuple[float, float]):
+    """Seconds and loudness from 0 to 1, one after the other."""
+    samples = np.concatenate([level * np.sin(np.arange(round(seconds * 8000))) for seconds, level in parts])
+    with wave.open(str(path), "wb") as file:
+        file.setparams((1, 2, 8000, 0, "NONE", ""))
+        file.writeframes((samples * 32767).astype("<i2").tobytes())
+
+
+def parts(library) -> dict:
+    return {sound.name: sound.parts for sound in library.sounds}
+
+
+def test_sounds_inside_a_file(folder, tmp_path):
+    scan = partial(scan_library, folder, tmp_path / "sfx.json", has_parts=True)
+    shutil.rmtree(folder / "voices")
+    write_beeps(folder / "two.wav", (1, 0), (0.5, 0.5), (1, 0), (0.3, 0.5), (0.4, 0))
+    write_beeps(folder / "tiny.wav", (0.004, 0.5))
+    library = scan()[0]
+    found = parts(library)
+    assert (found["boom.wav"], found["tiny.wav"]) == ([], [(0, 0.004)])
+    assert np.array(found["two.wav"]) == pytest.approx(np.array([(0.98, 1.55), (2.48, 2.85)]), abs=0.011)  # resampling blurs the edges
+    assert library.sounds[0].playable == [(0, 0.5)]  # completely silent
+    write_beeps(folder / "two.wav", (0.5, 0.5))
+    assert parts(scan()[0])["two.wav"] == [(0, 0.5)]
+
+
+def test_older_list_is_measured_once_and_keeps_its_tags(folder, tmp_path, tag, scan, monkeypatch):
+    path = tmp_path / "work" / "sfx_library.json"
+    scan()
+    tag(boom="mine")
+    content = json.loads(path.read_text(encoding="utf-8"))
+    for sound in content["sounds"]:
+        del sound["parts"]
+        sound["suggestion"] = "pop"
+    path.write_text(json.dumps(content), encoding="utf-8")
+    first = scan_library(folder, path, has_parts=True)[0]
+    assert [(sound.tag, sound.suggestion, sound.parts) for sound in first.sounds] == [("mine", "pop", []), (None, "pop", [])]
+    monkeypatch.setattr("roughcut.ingest.library.decode_sound", lambda path: pytest.fail(f"{path} was measured again"))
+    assert scan_library(folder, path, has_parts=True)[0] == first

@@ -9,6 +9,7 @@ import numpy as np
 
 from roughcut.config import DeadAir
 from roughcut.errors import PlanError
+from roughcut.ingest.levels import save_levels
 from roughcut.ingest.loudness import WINDOW_SECONDS, find_events, find_silences, measure_levels
 from roughcut.ingest.scenes import find_scene_changes
 from roughcut.ingest.segments import make_segments
@@ -32,6 +33,7 @@ def index_recording(recording: Recording, settings: DeadAir, transcriber: Transc
     with tempfile.TemporaryDirectory(dir=workspace) as folder:
         mic, game = decode_tracks(recording, Path(folder))
     mic_levels = measure_levels(mic, recording.duration)
+    save_levels(mic_levels, recording, workspace)
     game_events = find_events(measure_levels(game, recording.duration), settings.game_event_db)
     quiet = find_silences(mic_levels, settings.mic_silence_db)
     stamp = recording.file_size, recording.modified_ns

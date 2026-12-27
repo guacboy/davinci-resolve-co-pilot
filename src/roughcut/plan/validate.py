@@ -5,7 +5,7 @@ Resolve accepts many bad spans without an error (see docs/m0_findings.md), so th
 
 from collections.abc import Collection
 
-from roughcut.plan.sounds import missing_file
+from roughcut.plan.patch import missing_file
 from roughcut.plan.spans import keep_span, marker_span, plan_spans
 from roughcut.schemas.edit_plan import EditPlan
 from roughcut.schemas.recording import Recording

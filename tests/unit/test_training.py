@@ -31,7 +31,7 @@ def answer_for(desk, final):
     index = video.load_index()
     draft = video.draft(index)
     [part] = video_parts(index, draft, video.footage(index), None)
-    found = right_answer(part, draft, final, video.sfx_library().sounds)
+    found = right_answer(part, draft, final, video.sound_library("sfx").sounds)
     return found.cut, [(sound.row, sound.seconds, sound.file) for sound in found.sfx], found.voiceovers
 
 
@@ -74,7 +74,7 @@ def test_latest_moment_of_a_sound(desk, after, expected):
     final = finish(desk, (0, 100), sounds=[("boom.wav", 0.85 + after)])
     video = desk.video
     index = video.load_index()
-    draft, library = video.draft(index), video.sfx_library().sounds
+    draft, library = video.draft(index), video.sound_library("sfx").sounds
     footage = video.footage(index)
     [chapter] = index.chapters
     blocks = tuple(footage.blocks.values())

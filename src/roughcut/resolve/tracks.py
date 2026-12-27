@@ -5,7 +5,7 @@ EMBEDDED_TRACK_NAMES = ("Backup mix", "Mic", "Game")
 
 # Green and yellow belong to the user: edit notes and beat timing. Blue is for memes and questions in the style guide.
 # Red is for everything the user records.
-MARKER_COLORS = {"meme": "Blue", "question": "Blue", "zoom": "Pink", "music": "Purple", "other": "Sand"} | dict.fromkeys(("intro", "voiceover"), "Red")
+MARKER_COLORS = {"meme": "Blue", "question": "Blue", "zoom": "Pink", "music": "Purple", "sfx": "Cyan", "other": "Sand"} | dict.fromkeys(("intro", "voiceover"), "Red")
 
 
 def added_track_names(sfx_tracks: int) -> list[str]:

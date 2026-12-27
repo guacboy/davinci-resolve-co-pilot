@@ -63,7 +63,7 @@ def test_cut_builds_the_expected_timeline(run, resolve, raw, tmp_path):
     assert resolve.current.name == "my-video edit_plan_v001"
     assert {path.name: (path.stat().st_size, path.stat().st_mtime_ns) for path in raw.iterdir()} == before
     assert sorted(path.name for path in (tmp_path / "work" / "my-video").iterdir()) == [
-        "backups", "chunk_index.json", "plans", "transcripts",
+        "backups", "chunk_index.json", "levels", "plans", "transcripts",
     ]
 
 

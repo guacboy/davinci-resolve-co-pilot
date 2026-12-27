@@ -1,7 +1,8 @@
 """Turn the director's decisions about blocks into kept source ranges."""
 
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Sequence
+from dataclasses import dataclass, field
+from difflib import get_close_matches
 from typing import TypeVar
 
 from pydantic import Field, ValidationError
@@ -15,6 +16,7 @@ from roughcut.schemas.chunk_index import Chapter
 from roughcut.schemas.edit_plan import REASON, Edit, Keep, Marker
 
 LONGEST_NAME = 40  # characters of an ID that are repeated in a problem
+LONGEST_FILE_NAME = 80  # the same for the name of a file
 Found = TypeVar("Found")
 
 
@@ -28,12 +30,14 @@ class EditRequest(Record):
     text: str | None = Field(None, description="trim only: the words of the sentence that stay, copied exactly")
     start: float = Field(0.0, ge=0, description="trim only: seconds to remove at the start")
     end: float = Field(0.0, ge=0, description="trim only: seconds to remove at the end")
+    silence: bool = Field(False, description="trim only: true removes the silences over 0.3 s in the block, alone or together with text, start or end")
 
 
 class MarkerRequest(Record):
     id: str = Field(description="block ID, like rec01_seg_0012")
-    kind: str = Field(description="meme, question, zoom, music or other", pattern="^(meme|question|zoom|music|other)$")
+    kind: str = Field(description="meme, question, zoom, music, sfx (a sound the user does not own yet) or other", pattern="^(meme|question|zoom|music|sfx|other)$")
     note: str = Field(description="one line", min_length=1, max_length=200)
+    file: str | None = Field(None, description="music only: exact name from get_music_library")
 
 
 @dataclass(frozen=True)
@@ -44,18 +48,41 @@ class Footage:
     chapters: dict[str, Chapter]
     dead_air: dict[str, list[Interval]]  # by recording
     padding: float
+    silences: dict[str, list[Interval]] = field(default_factory=dict)  # by recording, as the mic sounds. Only for directors.
 
 
-def read_edits(entries: list[dict], footage: Footage) -> tuple[dict[str, Edit | None], list[str]]:
-    """Return the edits by block ID and one problem per entry that cannot be used. None means back to the draft."""
+def read_edits(entries: list[dict], footage: Footage, earlier: Sequence[Edit] = ()) -> tuple[dict[str, Edit | None], list[str]]:
+    """Add the entries to the earlier edits. Returns the edits by block ID and one problem per entry that cannot be used.
+
+    None means back to the draft. A new edit of a block replaces the earlier one, but removing silences adds to a trim,
+    and inside one patch the order of the two makes no difference.
+    """
     expanded, problems = read_entries(entries, "edits", lambda entry: _expand(EditRequest.model_validate(entry), footage))
-    return {name: edit for group in expanded for name, edit in group.items()}, problems
+    edits: dict[str, Edit | None] = {edit.id: edit for edit in earlier}
+    silences: dict[str, list[Interval]] = {}  # removed by this patch
+    for name, edit in (item for group in expanded for item in group.items()):
+        before = edits.get(name)
+        if not edit or edit.action != "trim":
+            silences.pop(name, None)
+        elif edit.silences:
+            silences[name] = edit.silences
+            if edit.text is None and not edit.start and not edit.end and before and before.action == "trim":
+                edit = before.model_copy(update={"silences": edit.silences})
+        elif name in silences:
+            edit = edit.model_copy(update={"silences": silences[name]})
+        edits[name] = edit
+    return edits, problems
 
 
-def read_markers(entries: list[dict], footage: Footage) -> tuple[list[MarkerRequest], list[str]]:
+def read_markers(entries: list[dict], footage: Footage, music: Collection[str] = ()) -> tuple[list[MarkerRequest], list[str]]:
     def read(entry: object) -> MarkerRequest:
         request = MarkerRequest.model_validate(entry)
         find_block(request.id, footage)
+        if request.file is not None:
+            if request.kind != "music":
+                raise ValueError("file only works with kind music")
+            if request.file not in music:
+                raise ValueError(missing_file(request.file, music, "music"))
         return request
 
     return read_entries(entries, "markers", read)
@@ -89,12 +116,16 @@ def apply_edits(draft: list[Keep], edits: list[Edit], footage: Footage) -> list[
 
     keep = []
     for recording in footage.dead_air:
-        middles = [(word.start + word.end) / 2 for block in footage.blocks.values() if block.recording == recording for word in block.words]
+        words = [word for block in footage.blocks.values() if block.recording == recording for word in block.words]
+        silence_edges = {edge for edit in edits if footage.blocks[edit.id].recording == recording for silence in edit.silences for edge in silence}
         drafted = [((item.start, item.end), item.reason) for item in draft if item.recording == recording]
         sources = drafted + added.get(recording, [])
         joined = merge((span for span, _ in sources), gap=TOUCHING)
         for start, end in subtract(joined, removed.get(recording, [])):
-            is_wanted = (start, end) in joined or any(start <= middle <= end for middle in middles)
+            is_wanted = (start, end) in joined or any(start <= (word.start + word.end) / 2 <= end for word in words)
+            if not is_wanted and (start in silence_edges or end in silence_edges):
+                # What is left next to a silence is sound. The middle of a word that was recognized too long can be silent.
+                is_wanted = any(max(word.start, start + footage.padding) < min(word.end, end - footage.padding) for word in words)
             if end - start < MIN_CUT_SECONDS and not is_wanted:
                 continue  # a flash of footage without a word between two cuts
             reason = next(reason for (left, right), reason in sources if left < end and right > start)
@@ -102,10 +133,10 @@ def apply_edits(draft: list[Keep], edits: list[Edit], footage: Footage) -> list[
     return keep
 
 
-def place_marker(name: str, kind: str, note: str, keep: list[Keep], footage: Footage) -> Marker:
+def place_marker(name: str, kind: str, note: str, keep: list[Keep], footage: Footage, file: str | None = None) -> Marker:
     """Put the marker on the first kept moment of its block. The validator reports it when there is none."""
     block = footage.blocks[name]
-    return Marker(id=name, kind=kind, note=note, recording=block.recording, at=first_moment(block, Layout(keep)))
+    return Marker(id=name, kind=kind, note=note, file=file, recording=block.recording, at=first_moment(block, Layout(keep)))
 
 
 def first_moment(block: Block, layout: Layout) -> float:
@@ -129,8 +160,8 @@ def _expand(request: EditRequest, footage: Footage) -> dict[str, Edit | None]:
     else:
         chosen = [find_block(request.id, footage)]
 
-    if request.action != "trim" and (request.text is not None or request.start or request.end):
-        raise ValueError("text, start and end only work with trim")
+    if request.action != "trim" and (request.text is not None or request.start or request.end or request.silence):
+        raise ValueError("text, start, end and silence only work with trim")
     if request.action == "draft":
         return {block.id: None for block in chosen}
     if not request.reason:
@@ -139,7 +170,8 @@ def _expand(request: EditRequest, footage: Footage) -> dict[str, Edit | None]:
     if request.action == "trim":
         if is_range:
             raise ValueError("trim works on one block at a time")
-        edit = Edit(**request.model_dump(exclude={"to"}))
+        silences = _silences(chosen[0], footage) if request.silence else []
+        edit = Edit(**request.model_dump(exclude={"to", "silence"}), silences=silences)
         _trimmed(chosen[0], edit, footage.padding)  # refuses what cannot be trimmed
         return {edit.id: edit}
     # Keeping a whole part is about what is said in it. Its gaps go back to the draft, which kept the loud ones.
@@ -158,16 +190,27 @@ def find_block(name: str, footage: Footage) -> Block:
     raise ValueError(f"{name[:LONGEST_NAME]} does not exist")
 
 
+def missing_file(name: str, library: Collection[str], kind: str = "sfx") -> str:
+    similar = get_close_matches(name, library, n=3, cutoff=0.5)
+    hint = f", similar names: {', '.join(similar)}" if similar else ""
+    return f"{kind} file not found: {name[:LONGEST_FILE_NAME]}{hint}"
+
+
 def _trimmed(block: Block, edit: Edit, padding: float) -> list[Interval]:
     """The parts of a block that a trim removes. Cuts inside a sentence fall between two words."""
-    if (edit.text is None) == (not edit.start and not edit.end):
+    has_seconds = bool(edit.start or edit.end)
+    if edit.text is not None and has_seconds:
         raise ValueError("trim needs either text, or start and end")
+    if edit.text is None and not has_seconds:
+        if not edit.silences:
+            raise ValueError("trim needs text, start and end, or silence")
+        return list(edit.silences)
     if block.is_gap:
         if edit.text is not None:
             raise ValueError("a gap has no words, use start and end")
         if edit.start + edit.end >= block.end - block.start:
             raise ValueError(f"the gap is only {block.end - block.start:.1f} s long")
-        return [(block.start, block.start + edit.start), (block.end - edit.end, block.end)]
+        return [(block.start, block.start + edit.start), (block.end - edit.end, block.end), *edit.silences]
 
     words = block.words
     if edit.text is not None:
@@ -179,9 +222,9 @@ def _trimmed(block: Block, edit: Edit, padding: float) -> list[Interval]:
         if not staying:
             raise ValueError(f"the sentence is only {words[-1].end - words[0].start:.1f} s long, so nothing would stay")
         first, last = staying[0], staying[-1]
-    if (first, last) == (0, len(words) - 1):
+    if (first, last) == (0, len(words) - 1) and not edit.silences:
         raise ValueError("this trim removes no words")
-    parts = []
+    parts = list(edit.silences)
     if first:
         before, word = words[first - 1], words[first]
         parts.append((block.start, word.start - min(padding, max(word.start - before.end, 0.0) / 2)))
@@ -189,6 +232,20 @@ def _trimmed(block: Block, edit: Edit, padding: float) -> list[Interval]:
         word, after = words[last], words[last + 1]
         parts.append((word.end + min(padding, max(after.start - word.end, 0.0) / 2), block.end))
     return parts
+
+
+def _silences(block: Block, footage: Footage) -> list[Interval]:
+    """What can go of the silences in a block. The padding next to the voice stays."""
+    if block.recording not in footage.silences:
+        raise ValueError("the sound of this recording cannot be read, so its silences are unknown")
+    inside = [
+        (round(max(start + footage.padding, block.start), 6), round(min(end - footage.padding, block.end), 6))
+        for start, end in footage.silences.get(block.recording, [])
+    ]
+    found = [(start, end) for start, end in inside if end - start >= MIN_CUT_SECONDS]
+    if not found:
+        raise ValueError("there is no silence to remove in this block")
+    return found
 
 
 def find_words(text: str, words: list[str]) -> tuple[int, int]:

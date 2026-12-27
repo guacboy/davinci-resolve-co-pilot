@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from roughcut.ingest import loudness
-from roughcut.ingest.loudness import find_events, find_silences, measure_levels
+from roughcut.ingest.loudness import find_events, find_silences, find_sounds, measure_levels
 
 QUIET, LOUD = -100.0, -20.0
 
@@ -81,3 +81,19 @@ def test_voice_peaks_compare_with_speech_and_not_with_silence():
     assert len(find_events(levels, 9)) == 2
     assert find_events(levels, 9, -42) == [pytest.approx((21.88, 23.12), abs=0.021)]
     assert find_events(track((5, QUIET)), 9, -42) == []
+
+
+@pytest.mark.parametrize(("levels", "expected"), [
+    pytest.param(track(), [], id="empty"),
+    pytest.param(track((1, QUIET)), [], id="digital silence"),
+    pytest.param(track((1, -61)), [], id="too quiet to hear"),
+    pytest.param(track((1, LOUD)), [(0, 1)], id="no silence"),
+    pytest.param(track((1, QUIET), (0.5, LOUD), (1, QUIET)), [(0.98, 1.55)], id="silence around it"),
+    pytest.param(track((0.5, LOUD), (0.7, QUIET), (0.5, LOUD)), [(0, 1.7)], id="short pause"),
+    pytest.param(track((0.5, LOUD), (0.71, QUIET), (0.5, LOUD)), [(0, 0.55), (1.19, 1.71)], id="two sounds"),
+    pytest.param(track((0.5, LOUD), (2, -59)), [(0, 2.5)], id="long echo"),
+    pytest.param(track((0.5, LOUD), (2, -60)), [(0, 0.55)], id="echo that ends"),
+    pytest.param(track((1, QUIET), (0.01, LOUD), (1, QUIET)), [(0.98, 1.06)], id="click"),
+])
+def test_find_sounds(levels, expected):
+    assert find_sounds(levels) == expected

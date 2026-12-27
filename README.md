@@ -72,9 +72,9 @@ only transcribed once per recording, so repeat runs are faster.
 ## Let Claude direct the rough cut
 
 Claude Desktop can review the draft, cut or keep single sentences, place your sound effects, write intro and voiceover
-scripts, leave markers with ideas, and build the timeline.
+scripts, leave markers with ideas (such as which piece of your music fits, or a sound you could add), and build the timeline.
 It works through a small server on your computer and needs no API key. What Claude reads goes through your normal
-Claude subscription: transcripts, chapter summaries, measurements, the names of your sound effects, and still pictures of your
+Claude subscription: transcripts, chapter summaries, measurements, the names of your sound effects and music, and still pictures of your
 footage, webcam included. Claude does not get the video files or any sound.
 
 **Optional: chapter summaries.** Download the CUDA build of [llama.cpp](https://github.com/ggml-org/llama.cpp/releases)

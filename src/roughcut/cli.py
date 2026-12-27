@@ -80,7 +80,7 @@ def plan(video: Video, planner: str = SILENCE) -> None:
     path = save_new_version(edit_plan, video.plans)
     if planner == LOCAL:
         edit_plan = make_local_plan(edit_plan, path.name, model, answers, footage)
-        problems = validate_plan(edit_plan, edit_plan.recordings, video.sfx_seconds(edit_plan))
+        problems = validate_plan(edit_plan, edit_plan.recordings, video.sfx_parts(edit_plan))
         for problem in problems:
             print(f"warning: {problem}")
         path = save_new_version(edit_plan, video.plans)

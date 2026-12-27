@@ -4,6 +4,7 @@ import json
 import threading
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -13,16 +14,19 @@ from roughcut.errors import ConfigError, PlanError, RoughcutError
 from roughcut.intervals import Interval, overlap
 from roughcut.media.frames import COLUMNS, ROWS, Moment, Sheet, make_sheet
 from roughcut.plan.blocks import Block, in_chapter, segments_version
-from roughcut.plan.layout import Layout
+from roughcut.plan.layout import TOUCHING, Layout
 from roughcut.plan.patch import Footage, apply_edits, find_block, place_marker, read_edits, read_markers
 from roughcut.plan.scripts import make_intro, place_voiceovers, read_voiceovers
 from roughcut.plan.sounds import place_sfx, read_sfx
+from roughcut.plan.speech import LONGEST_PAUSE_SECONDS, BrokenSpeech, Voice, broken_speech
 from roughcut.plan.store import latest_version, save_new_version
 from roughcut.plan.validate import validate_plan
+from roughcut.planners.silence_baseline import MIN_CUT_SECONDS
 from roughcut.profiler.policy import policy_path, target_path
-from roughcut.schemas.chunk_index import Chapter, ChunkIndex, RecordingIndex
+from roughcut.schemas.chunk_index import Chapter, ChunkIndex, RecordingIndex, Word
 from roughcut.schemas.diff_report import Change, DiffReport
 from roughcut.schemas.edit_plan import EditPlan, Planner
+from roughcut.schemas.sound_library import LibrarySound
 from roughcut.schemas.style_policy import StylePolicy
 from roughcut.schemas.style_profile import CreatorProfile, Metrics, TargetProfile
 from roughcut.style_guide import load_style_guide, save_style_guide, style_guide_version
@@ -34,6 +38,7 @@ CHARACTERS_PER_TOKEN = 4  # a common estimate for English text
 EXCERPT = 100  # characters of a chapter without a summary
 MOST_NOTES, LONGEST_NOTE = 10, 300
 MOST_PROBLEMS = 30
+MOST_PARTS = 4  # sounds of one file whose length is shown
 VOICEOVER_GAP, MOST_GAPS = 5.0, 5  # seconds, and how many cut gaps are named
 HARDLY_KEPT = 0.5  # seconds of a gap that are not worth a line
 LEAST_APART = 1.0  # seconds between two frames
@@ -167,20 +172,28 @@ class Director:
         version, plan, footage = _current_plan(video, index)
         ranges, layout = _kept_ranges(plan), Layout(plan.keep)
         playing = plan.model_copy(update={"voiceovers": [item for item in plan.voiceovers if layout.position(item.recording, item.at) is not None]})
+        voices = video.voices(index)
+        broken = broken_speech(plan.keep, footage.blocks, voices)
+        silences = {name: _left_silent(voice, ranges[name], footage.padding) for name, voice in voices.items()}
+        removed = {edit.id: edit.silences for edit in plan.edits}
+        left = [seconds for parts in silences.values() for _, seconds in parts]
         rows, skipped, before, waiting = [], 0, None, []
         for block in footage.blocks.values():
             kept = ranges[block.recording]
             # A voiceover can begin at a block that is cut and play over a later one, so it waits for the next line.
             waiting += _voiceovers_at(block, playing)
-            words = [word for word in block.words if any(start <= (word.start + word.end) / 2 < end for start, end in kept)]
+            words = [word for word in block.words if _is_heard(word, kept, removed.get(block.id, []))]
             position = layout.first_moment(block.recording, *block.span)
-            if position is None or not (words or block.is_gap and _overlap(block, kept) >= HARDLY_KEPT):
+            if position is None or not (words or block.is_gap and round(_overlap(block, kept), 6) > LONGEST_PAUSE_SECONDS):
                 skipped += not block.is_gap
                 continue
+            unseen = silences.get(block.recording, [])
+            quiet = [part for part in unseen if block.start <= part[0] < block.end]
+            silences[block.recording] = [part for part in unseen if part not in quiet]  # neighbors share the pause between them
             jump = f"[{skipped} sentences cut] " if skipped else ""
             if before not in (None, block.recording):
                 jump = f"[next recording, {skipped} sentences cut] "
-            text = " ".join(word.text for word in words) if words else f"(no speech, {_overlap(block, kept):.1f} s)"
+            text = _spoken(block, words, quiet, broken) if words else f"(no speech, {_overlap(block, kept):.1f} s)"
             if len(words) < len(block.words):
                 text += " (trimmed)"
             text = " ".join([text, *waiting])
@@ -193,16 +206,31 @@ class Director:
             "Read it as a viewer who knows nothing else. Does each line make sense after the one before it, and is it clear what",
             "'it', 'this one' or 'that' means? Where it is not, bring back the line that explains it, or cut the line too.",
         ]
+        if left:
+            header.append(
+                f"{len(left)} silences over {LONGEST_PAUSE_SECONDS} s are left, {sum(left):.1f} s together. Remove each one (trim with silence, or cut the gap) "
+                "unless the picture or the joke needs it"
+            )
+        if broken:
+            header.append(f"{len(broken)} cuts are in the middle of speech, shown as {{voice goes on}}. Move them to a pause")
+        if len(voices) < len(ranges):
+            header[0] += ". The sound of some recordings cannot be read, so their silences and cut off words are not shown"
         if plan.intro:
             header.append(f"intro: {' '.join(plan.intro.text.split())}")
         return _in_parts(header, rows, start_at)
 
     def _get_sfx_library(self, video: Video, search: str = "", start_at: str | None = None) -> str:
-        sounds = video.sfx_library().sounds
+        return self._sounds(video, "sfx", "sound effects", search, start_at)
+
+    def _get_music_library(self, video: Video, search: str = "", start_at: str | None = None) -> str:
+        return self._sounds(video, "music", "pieces of music", search, start_at)
+
+    def _sounds(self, video: Video, kind: str, what: str, search: str, start_at: str | None) -> str:
+        sounds = video.sound_library(kind).sounds
         wanted = search.lower().split()
         found = [sound for sound in sounds if all(word in f"{sound.name} {sound.description}".lower() for word in wanted)]
-        rows = [(sound.name, f"{sound.name} | {sound.duration:.1f}{f' | {sound.description}' if sound.description else ''}") for sound in found]
-        header = [f"{len(found)} of {len(sounds)} sound effects: file | seconds | tag (with ? it is only guessed from the sound)"]
+        rows = [(sound.name, " | ".join(filter(None, (sound.name, _lengths(sound), sound.description)))) for sound in found]
+        header = [f"{len(found)} of {len(sounds)} {what}: file | seconds | tag (with ? it is only guessed from the sound)"]
         return _in_parts(header, rows, start_at)
 
     def _patch_plan(
@@ -216,23 +244,26 @@ class Director:
         current, plan, footage = _current_plan(video, index)
         if version != current:
             raise PlanError(f"version {version} is not the newest plan, that is version {current}. Look at what changed before you patch it")
-        requested, problems = read_edits(edits, footage)
-        wanted, marker_problems = read_markers(markers, footage)
+        voices = video.voices(index)
+        footage = replace(footage, silences={name: voice.silences for name, voice in voices.items()})
+        merged, problems = read_edits(edits, footage, plan.edits)
+        names_music = any(isinstance(entry, dict) and entry.get("file") for entry in markers)
+        music = {sound.name for sound in video.sound_library("music").sounds} if names_music else set()
+        wanted, marker_problems = read_markers(markers, footage, music)
         # Read before anything is saved, so a missing folder cannot hide a finished patch.
-        library = {sound.name: sound.duration for sound in video.sfx_library().sounds} if sfx or plan.sfx else {}
+        library = {sound.name: sound.playable for sound in video.sound_library("sfx").sounds} if sfx or plan.sfx else {}
         wanted_sfx, sfx_problems = read_sfx(sfx, footage, library)
         wanted_voiceovers, voiceover_problems = read_voiceovers(voiceovers, footage)
         new_intro, intro_problems = (plan.intro, []) if intro is None else (None, []) if intro == {} else make_intro(intro, footage)
         problems += marker_problems + sfx_problems + voiceover_problems + intro_problems + _note_problems(notes)
-        merged = {edit.id: edit for edit in plan.edits} | requested
         chosen = [merged[name] for name in footage.blocks if merged.get(name)]
         current_path = latest_version(video.plans)
         draft_name = plan.draft or current_path.name
         keep = apply_edits(EditPlan.load(video.plans / draft_name).keep, chosen, footage)
 
-        placed = {(marker.id, marker.kind): marker.note for marker in plan.markers if marker.id not in remove_markers}
-        placed |= {(request.id, request.kind): request.note for request in wanted}
-        sounds = {(sound.id, sound.file, sound.after, sound.seconds): sound for sound in [*(old for old in plan.sfx if old.id not in remove_sfx), *wanted_sfx]}
+        placed = {(marker.id, marker.kind): marker for marker in plan.markers if marker.id not in remove_markers}
+        placed |= {(request.id, request.kind): request for request in wanted}
+        sounds = {(sound.id, sound.file, sound.part, sound.after, sound.seconds): sound for sound in [*(old for old in plan.sfx if old.id not in remove_sfx), *wanted_sfx]}
         scripts = {item.id: item for item in plan.voiceovers if item.id not in remove_voiceovers} | {item.id: item for item in wanted_voiceovers}
         for kind, names, present in (
             ("marker", remove_markers, plan.markers), ("sound effect", remove_sfx, plan.sfx), ("voiceover", remove_voiceovers, plan.voiceovers),
@@ -243,8 +274,8 @@ class Director:
         placed_sfx = [place_sfx(sound, layout, footage) for sound in sounds.values()]
         changed = plan.model_copy(update={
             "planner": Planner(name=PLANNER, model=model.strip()), "keep": keep, "edits": chosen,
-            "markers": [place_marker(name, kind, note, keep, footage) for (name, kind), note in placed.items()],
-            "sfx": list({(sound.id, sound.file, sound.at): sound for sound in placed_sfx}.values()),
+            "markers": [place_marker(item.id, item.kind, item.note, keep, footage, item.file) for item in placed.values()],
+            "sfx": list({(sound.id, sound.file, sound.part, sound.at): sound for sound in placed_sfx}.values()),
             "voiceovers": place_voiceovers(scripts.values(), layout, footage),
             "intro": plan.intro if intro_problems else new_intro,
             "style_guide_version": style_guide_version(video.config.workspace_dir),
@@ -261,6 +292,7 @@ class Director:
             if changed.keep != plan.keep:
                 lines.append("the cut changed: check it with read_cut before you build it")
             problems += validate_plan(changed, changed.recordings, library)
+            problems += [item.problem for item in broken_speech(changed.keep, footage.blocks, voices)]
         if plan.planner.name == PLANNER and plan.planner.model != changed.planner.model:
             lines.append(f"warning: version {current} was made by {plan.planner.model}, plans of two models cannot be compared fairly")
         if problems:
@@ -271,9 +303,11 @@ class Director:
 
     def _validate_plan(self, video: Video) -> str:
         index = video.load_index()
-        version, plan, _ = _current_plan(video, index)
+        version, plan, footage = _current_plan(video, index)
         video.load_plan(latest_version(video.plans), [item.recording for item in index.recordings])
-        return f"version {version} is valid: {_result(plan, video)}, {len(plan.markers)} markers, {len(plan.sfx)} sound effects"
+        answer = f"version {version} is valid: {_result(plan, video)}, {len(plan.markers)} markers, {len(plan.sfx)} sound effects"
+        broken = broken_speech(plan.keep, footage.blocks, video.voices(index))
+        return "\n".join([answer, *(["but the user will hear these cuts:"] if broken else []), *(item.problem for item in broken[:MOST_PROBLEMS])])
 
     def _build_timeline(self, video: Video) -> str:
         _current_plan(video, video.load_index())
@@ -383,6 +417,37 @@ def _moment(ranges: list[Interval], seconds: float) -> float:
 
 def _voiceovers_at(block: Block, plan: EditPlan) -> list[str]:
     return [f"{{voiceover {voiceover.place}: {voiceover.text}}}" for voiceover in plan.voiceovers if voiceover.id == block.id]
+
+
+def _is_heard(word: Word, kept: list[Interval], removed: list[Interval]) -> bool:
+    """A word that was recognized too long can have its middle in a silence that was removed, and is still heard."""
+    middle = (word.start + word.end) / 2
+    if any(start <= middle < end for start, end in kept):
+        return True
+    return any(start <= middle < end for start, end in removed) and overlap(kept, word.start, word.end) > TOUCHING
+
+
+def _left_silent(voice: Voice, kept: list[Interval], padding: float) -> list[tuple[float, float]]:
+    """The middle and the length of every long silence that the plan keeps, when a trim could remove enough of it."""
+    longest = max(LONGEST_PAUSE_SECONDS, MIN_CUT_SECONDS + 2 * padding)
+    parts = (part for start, end in voice.silences for part in _inside(kept, start, end))
+    return [((start + end) / 2, end - start) for start, end in parts if round(end - start, 6) > longest]
+
+
+def _spoken(block: Block, words: list[Word], silences: list[tuple[float, float]], broken: list[BrokenSpeech]) -> str:
+    """The words of a line, with the silences between them and the cuts that interrupt the voice."""
+    parts = [((word.start + word.end) / 2, word.text) for word in words]
+    parts += [(middle, f"{{{seconds:.1f} s silent}}") for middle, seconds in silences]
+    edges = {item.is_end for item in broken if item.id == block.id}
+    return " ".join([*(["{voice goes on}"] if False in edges else []), *(text for _, text in sorted(parts)), *(["{voice goes on}"] if True in edges else [])])
+
+
+def _lengths(sound: LibrarySound) -> str:
+    lengths = [f"{end - start:.1f}" for start, end in sound.playable]
+    if len(lengths) == 1:
+        return lengths[0]
+    more = ", ..." if len(lengths) > MOST_PARTS else ""
+    return f"{len(lengths)} parts: {', '.join(lengths[:MOST_PARTS])}{more}"
 
 
 def _name_at(blocks: list[Block], at: float) -> str:

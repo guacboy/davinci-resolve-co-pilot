@@ -20,6 +20,11 @@ EVENT_JOIN_SECONDS = 0.5
 QUIETEST_TYPICAL_DB = -60.0  # keeps faint noise on a silent track from counting as an event
 QUIETEST_EVENT_DB = -45.0
 
+SOUND_RANGE_DB = 40.0  # below its loudest moment, a sound effect cannot be heard next to a voice
+QUIETEST_SOUND_DB = -60.0
+SOUND_APART_SECONDS = 0.7  # a longer silence means that another sound begins
+SOUND_MARGINS = 0.02, 0.05  # seconds kept before and after a sound
+
 
 def measure_levels(samples: np.ndarray, duration: float) -> np.ndarray:
     """Loudness of every 10 ms in dB below full scale. Audio that ends before the video counts as silence."""
@@ -49,6 +54,15 @@ def find_events(levels: np.ndarray, above_typical_db: float, silence_db: float =
     typical = max(float(np.median(sounding)), QUIETEST_TYPICAL_DB)
     threshold = max(typical + above_typical_db, QUIETEST_EVENT_DB)
     return merge(_ranges(10 * np.log10(np.maximum(power, 1e-12)) > threshold), gap=EVENT_JOIN_SECONDS)
+
+
+def find_sounds(levels: np.ndarray) -> list[Interval]:
+    """The separate sounds in the file of a sound effect, without the silence around them. Empty when it is all silent."""
+    if not len(levels):
+        return []
+    sounds = merge(_ranges(levels > max(float(levels.max()) - SOUND_RANGE_DB, QUIETEST_SOUND_DB)), gap=SOUND_APART_SECONDS)
+    before, after = SOUND_MARGINS
+    return [(round(max(start - before, 0.0), 3), round(min(end + after, len(levels) * WINDOW_SECONDS), 3)) for start, end in sounds]
 
 
 def _ranges(mask: np.ndarray) -> list[Interval]:

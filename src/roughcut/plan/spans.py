@@ -45,7 +45,7 @@ def plan_pins(plan: EditPlan) -> list[Pin]:
     if plan.intro:
         teaser = f"\nCold open ideas: {', '.join(plan.intro.cold_open)}" if plan.intro.cold_open else ""
         pins.append(Pin("intro", "intro", plan.intro.text + teaser, plan.keep[0].recording, plan.keep[0].start))
-    pins += [Pin(item.id, item.kind, item.note, item.recording, item.at) for item in plan.markers]
+    pins += [Pin(item.id, item.kind, f"{item.file}: {item.note}" if item.file else item.note, item.recording, item.at) for item in plan.markers]
     pins += [
         Pin(item.id, "voiceover", f"{item.purpose}, about {item.seconds:.0f} s: {item.text}", item.recording, item.at)
         for item in plan.voiceovers

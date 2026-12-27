@@ -23,6 +23,7 @@ from roughcut.intervals import subtract
 from roughcut.mcp_server import director as director_module
 from roughcut.mcp_server.director import LONGEST_ANSWER, Director
 from roughcut.mcp_server.server import make_server
+from roughcut.plan.spans import plan_pins
 from roughcut.schemas.chunk_index import ChunkIndex, RecordingIndex, Transcript, Word
 from roughcut.schemas.edit_plan import EditPlan
 from roughcut.schemas.sound_library import SoundLibrary
@@ -362,7 +363,7 @@ def test_tools_of_the_server(desk):
     assert {name for name, only_reads in tools.items() if not only_reads} == {"patch_plan", "build_timeline", "sync_style_guide"}
     assert {name for name, only_reads in tools.items() if only_reads} == {
         "get_chunk_index", "get_chunk", "get_sfx_library", "get_style_policy", "get_reference_profile", "get_last_diff_report",
-        "validate_plan", "get_style_guide_version", "get_frames", "read_cut",
+        "validate_plan", "get_style_guide_version", "get_frames", "read_cut", "get_music_library",
     }
 
 
@@ -620,3 +621,40 @@ def test_whole_round_through_the_real_server(filmed):
     assert answers[2][1].startswith("saved version 2")
     assert "edits[1]" in answers[2][1]
     assert answers[3][1].startswith("version 2 is valid")
+
+
+def song(**more) -> dict:
+    return {"id": "rec01_seg_0002", "kind": "music", "note": "calm start", "file": "calm/song.wav"} | more
+
+
+def test_music_markers(desk):
+    write_sound(desk.folder / "lib" / "music" / "calm" / "song.wav", 2)
+    listed = desk.ask("get_music_library", search="CALM")
+    assert "1 of 1 pieces of music" in listed and listed.splitlines()[-1] == "calm/song.wav | 2.0"
+    answer = desk.patch(1, markers=[song(), song(kind="meme"), song(file="calm/sing.wav"), song(id="rec01_seg_0003", file=""), song(id="rec01_seg_0001", kind="sfx", file=None)])
+    assert "file only works with kind music" in answer
+    assert "music file not found: calm/sing.wav, similar names: calm/song.wav" in answer
+    pins = {pin.id: (pin.kind, pin.note) for pin in plan_pins(desk.plan(2))}
+    assert pins == {"rec01_seg_0002": ("music", "calm/song.wav: calm start"), "rec01_seg_0001": ("sfx", "calm start")}
+    (desk.folder / "lib" / "music" / "calm" / "song.wav").unlink()
+    assert desk.patch(2, CUT_FIRST, remove=["rec01_seg_0001"]).startswith("saved version 3")
+    assert desk.plan(3).markers[0].file == "calm/song.wav"
+
+
+def test_missing_music_folder_only_matters_for_files(desk):
+    assert desk.patch(1, markers=[song(file=None)]).startswith("saved version 2")
+    with pytest.raises(LibraryError, match="music does not exist"):
+        desk.patch(2, markers=[song()])
+    assert len(desk.plan_names()) == 2
+
+
+def test_plan_from_before_the_new_fields(desk):
+    desk.add_sounds(boom=1)
+    desk.patch(1, {"id": "rec01_seg_0001", "action": "trim", "reason": "x", "text": "First we"}, markers=[song(file=None)], sfx=[boom()])
+    path = desk.workspace / "plans" / "edit_plan_v002.json"
+    content = json.loads(path.read_text(encoding="utf-8"))
+    del content["edits"][0]["silences"], content["markers"][0]["file"], content["sfx"][0]["part"]
+    before = desk.plan(2)
+    path.write_text(json.dumps(content), encoding="utf-8")
+    assert desk.plan(2) == before
+    assert "nothing changed" in desk.patch(2, sfx=[boom()])

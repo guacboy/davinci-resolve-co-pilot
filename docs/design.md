@@ -138,7 +138,7 @@ Reading the rendered video when the timeline is gone (Demucs and Whisper) is not
 ## Director
 
 Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_index`, `get_chunk`,
-`get_frames`, `read_cut`, `get_sfx_library`, `get_style_policy`, `get_reference_profile`, `get_last_diff_report`, `patch_plan`, `validate_plan`,
+`get_frames`, `read_cut`, `get_sfx_library`, `get_music_library`, `get_style_policy`, `get_reference_profile`, `get_last_diff_report`, `patch_plan`, `validate_plan`,
 `build_timeline`, `get_style_guide_version` and `sync_style_guide`.
 
 - **Chapters** last about 4 minutes, or a fortieth of all footage if that is longer. They end at the longest pause
@@ -151,14 +151,18 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
   The kept ranges are always computed again from the draft and all edits, so the order of the edits does not matter.
 - Cutting a sentence also removes a short pause next to it, but never the padding of its neighbors.
 - Keeping a sentence does not bring back dead air around it. Keeping a gap by its own ID brings back all of it.
-- A trim falls between two words. It names the words that stay, or the seconds to remove.
+- A trim falls between two words. It names the words that stay, or the seconds to remove. With `silence` it also removes
+  every silence over 0.3 s inside the block and leaves the padding next to the voice. The plan stores these ranges.
+- **Cuts in the middle of speech**: when the mic is never quiet within 0.03 s of a cut, `patch_plan`, `read_cut` and
+  `validate_plan` name it with the nearest pauses. The plan still counts, because sometimes only one of two sentences can stay.
 - **Patches** name the plan version they are based on, and an older one is refused. Entries with a problem are named
   and left out while the rest is saved, so the director only sends the wrong ones again.
 - **Markers** sit on the first kept moment of their block. A marker on a block that is cut makes the plan invalid.
-  Colors: blue for memes and questions, pink for zooms, purple for music, red for scripts to record and sand for
-  anything else.
+  Colors: blue for memes and questions, pink for zooms, purple for music, cyan for sounds the user does not own yet,
+  red for scripts to record and sand for anything else. A music marker can name a file, which has to be in the library.
 - **Sound effects** start with their block, right after some words of it, or a number of seconds later. The file name has
-  to be in the library. The builder uses a second track only for overlaps and ends a sound with the last picture.
+  to be in the library. Only the sound itself is placed, without the silence around it. When a file holds several sounds,
+  `part` chooses one, otherwise the first one plays. The builder uses a second track only for overlaps and ends a sound with the last picture.
 - **Scripts** are one intro and any number of voiceovers, at most one per block. Their length is estimated from how fast
   the user speaks in the transcripts. A voiceover has room until the next words that are not cut or the next
   voiceover, and a plan with one that is more than 0.5 s too long is invalid. The builder adds a marker for each script
@@ -167,7 +171,9 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
 - **Frames**: `get_frames` shows up to 20 stills of what the plan keeps of a chapter or a range, on one picture of about 2,500
   tokens. The director looks at every chapter before it decides, because the words alone do not say which place is shown.
 - **Reading the cut**: `read_cut` lists everything the plan keeps in order and where sentences were cut. The director reads
-  it like a new viewer before it builds, so no line stays without the context that explains it.
+  it like a new viewer before it builds, so no line stays without the context that explains it. It also shows every
+  silence over 0.3 s that is left. Those come from the loudness of the mic, because some words are recognized much too long.
+  Ingest saves the loudness in `levels/`. For older videos it is measured on the first call.
 - A plan keeps the padding it was started with. A new `padding_ms` counts from the next `roughcut plan`.
 - Without a plan, the first call creates the draft of the silence baseline. Running `roughcut plan` starts over.
 - If a recording was transcribed again with other words, the newest plan is refused, because its IDs could mean
@@ -218,8 +224,9 @@ less than half of what the draft kept of it is in the finished edit. The example
 ## Sound library
 
 `roughcut library` lists the sounds in `library.sfx_dir` and `library.music_dir`, with subfolders, in
-`library/sfx_library.json` and `library/music_library.json` inside the workspace. The director also gets new sound effects without it.
+`library/sfx_library.json` and `library/music_library.json` inside the workspace. The director also gets new files without it.
 
+- Each sound effect is divided into separate sounds wherever it is silent for more than 0.7 s. Silent means 40 dB below its loudest moment.
 - The user can write a `tag` for each file there. It stays when the file is renamed or replaced.
 - With the optional packages, CLAP listens to each new or changed file and writes a `suggestion`. It has to be clearly
   ahead of all other tags, because most weak guesses about voice and meme clips were wrong. In the user's library of 150 sound effects,

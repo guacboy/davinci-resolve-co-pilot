@@ -165,11 +165,12 @@ def _add_sounds(pool, known: dict, timeline, sounds: Sequence[PlacedSound]) -> N
     for sound in sounds:
         clip = _pool_clip(pool, known, sound.path)
         # Frames of a sound count at the rate of the project, which can differ from the timeline.
-        length = sound.length / rate * float(clip.GetClipProperty("FPS"))
+        scale = float(clip.GetClipProperty("FPS")) / rate
+        length, first = sound.length * scale, floor(sound.offset * scale)
         items.append({
             "mediaPoolItem": clip, "mediaType": 2, "trackIndex": first_track + sound.track, "recordFrame": origin + sound.frame,
             # Without a range, Resolve would use the in and out marks the user has set on the clip.
-            "startFrame": 0, "endFrame": max(floor(length) if sound.is_shortened else ceil(length), 1),
+            "startFrame": first, "endFrame": first + max(floor(length) if sound.is_shortened else ceil(length), 1),
         })
     if not pool.AppendToTimeline(items):
         raise BuildError("Resolve refused the sound effects")

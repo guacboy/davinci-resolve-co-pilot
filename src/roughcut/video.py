@@ -1,10 +1,12 @@
 """One video: its files, its footage and the way a plan becomes a timeline. Shared by the command line and the director."""
 
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 
 from roughcut.config import Config, Project
-from roughcut.errors import PlanError, ResolveUnavailable
+from roughcut.errors import PlanError, RecordingError, ResolveUnavailable
+from roughcut.ingest.levels import mic_levels
 from roughcut.ingest.library import scan_library
 from roughcut.intervals import Interval, subtract
 from roughcut.media.probe import probe_recording
@@ -12,6 +14,7 @@ from roughcut.plan.blocks import Block, make_blocks
 from roughcut.plan.patch import Footage
 from roughcut.plan.scripts import scripts_page
 from roughcut.plan.sounds import place_sounds
+from roughcut.plan.speech import Voice
 from roughcut.plan.spans import Span, plan_pins, plan_spans
 from roughcut.plan.store import latest_version
 from roughcut.plan.validate import validate_plan
@@ -36,13 +39,21 @@ class Video:
         self.plans = self.workspace / "plans"
         self.padding = config.dead_air.padding_ms / 1000
 
-    def sfx_library(self) -> SoundLibrary:
-        """All sound effects, with files that were added since the last call."""
-        return scan_sounds(self.config, "sfx")[0]
+    def sound_library(self, kind: str) -> SoundLibrary:
+        """All sound effects (sfx) or music, with files that were added since the last call."""
+        return scan_sounds(self.config, kind)[0]
 
-    def sfx_seconds(self, edit_plan: EditPlan) -> dict[str, float]:
-        """Length of each sound effect by name. Plans without any do not need the folder."""
-        return {sound.name: sound.duration for sound in self.sfx_library().sounds} if edit_plan.sfx else {}
+    def sfx_parts(self, edit_plan: EditPlan) -> dict[str, list[Interval]]:
+        """The separate sounds of each sound effect by name. Plans without any do not need the folder."""
+        return {sound.name: sound.playable for sound in self.sound_library("sfx").sounds} if edit_plan.sfx else {}
+
+    def voices(self, index: ChunkIndex) -> dict[str, Voice]:
+        """The mic of each recording that can be read."""
+        voices = {}
+        for item in index.recordings:
+            with suppress(RecordingError):
+                voices[item.recording.id] = Voice(mic_levels(item.recording, self.workspace), self.config.dead_air.mic_silence_db)
+        return voices
 
     def load_index(self) -> ChunkIndex:
         if not self.index_path.exists():
@@ -63,7 +74,7 @@ class Video:
             raise PlanError(f"{path} belongs to the video {edit_plan.video_id}")
         if edit_plan.recordings != recordings:
             raise PlanError(f"{path} was made for other recordings, run the plan command again")
-        library = self.sfx_seconds(edit_plan) if needs_sounds else {sound.file for sound in edit_plan.sfx}
+        library = self.sfx_parts(edit_plan) if needs_sounds else {sound.file for sound in edit_plan.sfx}
         problems = validate_plan(edit_plan, recordings, library)
         # The files can change after ingest, and the plan is only right for the ones it was made from.
         problems += [f"{item.path.name}: changed since ingest" for item in recordings if probe_recording(item.path, item.id) != item]
@@ -105,7 +116,7 @@ def _dead_air(item: RecordingIndex, padding: float) -> list[Interval]:
 def scan_sounds(config: Config, kind: str) -> tuple[SoundLibrary, list[str]]:
     """Update sfx_library.json or music_library.json. Also returns the files that cannot be used."""
     folders = sound_folders(config)
-    return scan_library(folders[kind], sound_list(config, kind), folders.values())
+    return scan_library(folders[kind], sound_list(config, kind), folders.values(), has_parts=kind == "sfx")
 
 
 def sound_folders(config: Config) -> dict[str, Path]:
@@ -125,7 +136,7 @@ def build_rough_cut(video: Video, plan_path: Path | None, connect: Callable) -> 
     spans = plan_spans(edit_plan, recordings)
     name = f"{edit_plan.video_id} {path.stem}"
     pins = plan_pins(edit_plan)
-    sounds = place_sounds(edit_plan.sfx, spans, video.sfx_seconds(edit_plan), video.config.library.sfx_dir)
+    sounds = place_sounds(edit_plan.sfx, spans, video.sfx_parts(edit_plan), video.config.library.sfx_dir)
     scripts = _write_scripts(video, edit_plan, path.name, spans)
     try:
         resolve = connect()

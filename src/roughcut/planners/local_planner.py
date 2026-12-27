@@ -31,7 +31,7 @@ def ask_about(video: Video, index: ChunkIndex, draft: EditPlan, footage: Footage
     if not settings:
         raise PlanError("config.yaml has no local_planner, see config.example.yaml")
     guide = load_style_guide(video.config.workspace_dir)
-    library = fitting_sounds(video.sfx_library().sounds)
+    library = fitting_sounds(video.sound_library("sfx").sounds)
     system = instructions(guide.text if guide else None, library)
     policy = policy_path(video.config.workspace_dir)
     parts = video_parts(index, draft, footage, StylePolicy.load(policy).aim if policy.exists() else None)
