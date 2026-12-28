@@ -35,7 +35,7 @@ from roughcut.resolve.bridge import connect
 from roughcut.resolve.finish_timeline import edited_timeline, finish_timeline, marker_keys
 from roughcut.resolve.read_timeline import read_timeline
 from roughcut.schemas.chunk_index import Chapter, ChunkIndex, RecordingIndex
-from roughcut.schemas.edit_plan import EditPlan, Music, Zoom
+from roughcut.schemas.edit_plan import EditPlan, Music, Subtitle, Zoom
 from roughcut.schemas.evaluation import PlannerResult
 from roughcut.schemas.final_cut import FinalCut, VoiceoverTake
 from roughcut.schemas.recording import Recording
@@ -112,32 +112,32 @@ def _plan_of(video: Video, timeline_name: str, recordings: list[Recording], plan
 
 
 def finish(video: Video, plan_path: Path | None = None) -> None:
-    """Carry out the zooms and the music of the plan on a copy of the timeline that is open."""
+    """Carry out the zooms, the music and the subtitles of the plan on a copy of the timeline that is open."""
     recordings = [item.recording for item in video.load_index().recordings]
     resolve = connect()
     timeline = edited_timeline(resolve, video.project.resolve_project_name)
     path, edit_plan = _plan_of(video, timeline.GetName(), recordings, plan_path)
-    if not edit_plan.zooms and not edit_plan.music:
-        raise PlanError(f"{path.name} has no zooms or music with exact instructions, so there is nothing to carry out")
+    planned = {"zooms": edit_plan.zooms, "pieces of music": edit_plan.music, "subtitles": edit_plan.subtitles}
+    if not any(planned.values()):
+        raise PlanError(f"{path.name} has no zooms, music or subtitles with exact instructions, so there is nothing to carry out")
     markers = marker_keys(timeline)
-    wanted = [zoom for zoom in edit_plan.zooms if zoom.key in markers]
-    if len(wanted) < len(edit_plan.zooms):
-        print(f"{len(edit_plan.zooms) - len(wanted)} zooms are left out, because their markers are gone")
-    music = [item for item in edit_plan.music if item.key in markers]
-    if len(music) < len(edit_plan.music):
-        print(f"{len(edit_plan.music) - len(music)} pieces of music are left out, because their markers are gone")
-    if not wanted and not music:
+    left = {what: [note for note in notes if note.key in markers] for what, notes in planned.items()}
+    for what, notes in planned.items():
+        if len(left[what]) < len(notes):
+            print(f"{len(notes) - len(left[what])} {what} are left out, because their markers are gone")
+    if not any(left.values()):
         return
+    wanted, music, subtitles = left.values()
     webcam = video.project.webcam
     if not webcam and any(zoom.size != "detail" for zoom in wanted):
         raise ConfigError(_webcam_question(video, recordings))
     views = [(zoom, detail_view(zoom.box) if zoom.size == "detail" else webcam_view(webcam, zoom.size)) for zoom in wanted]
     finished = finish_timeline(
         resolve, video.project.resolve_project_name, timeline, [(zoom, view) for zoom, view in views if view],
-        recordings, video.workspace / "backups", music, _tunes(video, music),
+        recordings, video.workspace / "backups", music, _tunes(video, music), subtitles,
     )
     if finished.timeline:
-        print(f"made the timeline {finished.timeline} with {finished.zooms} zooms and {finished.music} pieces of music. {timeline.GetName()} is unchanged")
+        print(f"made the timeline {finished.timeline} with {finished.zooms} zooms, {finished.music} pieces of music and {finished.subtitles} subtitles. {timeline.GetName()} is unchanged")
     else:
         print("nothing could be added, so there is no new timeline")
     if finished.partial:
@@ -151,8 +151,8 @@ def finish(video: Video, plan_path: Path | None = None) -> None:
         print(f"  {_note_line(note)}: {reason}")
 
 
-def _note_line(note: Zoom | Music) -> str:
-    what = note.file if isinstance(note, Music) else f"{note.size} zoom"
+def _note_line(note: Zoom | Music | Subtitle) -> str:
+    what = note.file if isinstance(note, Music) else f"{note.size} zoom" if isinstance(note, Zoom) else f'subtitle "{note.lines[0].text}"'
     return f"{what} on {note.id} ({note.recording} {clock(note.start)})"
 
 
@@ -387,10 +387,10 @@ WITHOUT_VIDEO = (PROFILE, LIBRARY, *FOR_ALL_VIDEOS)
 
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="roughcut", description="Turn OBS recordings into a rough cut in Resolve.")
-    parser.add_argument("command", choices=[*COMMANDS, *WITHOUT_VIDEO], help="cut runs ingest, plan and build, finish adds the zooms and the music to a copy of your edited timeline, diff reads the finished edit, profile measures reference videos, library lists your sounds, dataset collects training examples, train teaches the local model, evaluate compares plans with finished edits")
+    parser.add_argument("command", choices=[*COMMANDS, *WITHOUT_VIDEO], help="cut runs ingest, plan and build, finish adds the zooms, the music and the subtitles to a copy of your edited timeline, diff reads the finished edit, profile measures reference videos, library lists your sounds, dataset collects training examples, train teaches the local model, evaluate compares plans with finished edits")
     parser.add_argument("project", type=Path, nargs="?", help="settings file of the video, projects/<video_id>.yaml (optional for profile, unused for library, dataset, train and evaluate)")
     parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="shared settings (default: config.yaml)")
-    parser.add_argument("--plan", type=Path, help="build this plan, carry out its zooms and music, or compare the edit with it")
+    parser.add_argument("--plan", type=Path, help="build this plan, carry out its zooms, music and subtitles, or compare the edit with it")
     parser.add_argument("--planner", choices=[SILENCE, LOCAL], default=SILENCE, help="for plan: remove only silence, or let the local model decide")
     options = parser.parse_args(arguments)
     if options.planner != SILENCE and options.command != "plan":

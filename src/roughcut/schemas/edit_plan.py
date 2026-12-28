@@ -94,6 +94,32 @@ class Music(Record):
         return f"music:{self.id}@{self.start:.3f}"
 
 
+class SubtitleLine(Record):
+    """One line that is shown at a time."""
+
+    text: str = Field(min_length=1)
+    words: list[tuple[float, float]] = Field(min_length=1)  # source seconds of the words that are said meanwhile
+
+
+class Subtitle(Record):
+    """Words of a sentence as text in the picture. It is carried out after the user has adjusted the cut."""
+
+    id: str = Field(pattern=BLOCK_ID)
+    text: str | None = None  # the words it covers, when it is not the whole sentence
+    show: str | None = None  # what is written instead of the recognized words
+    note: str = Field("", max_length=200)
+    lines: list[SubtitleLine] = Field(min_length=1, max_length=2)
+    recording: str
+    start: float  # source seconds
+    end: float
+    at: float  # the first kept moment
+
+    @property
+    def key(self) -> str:
+        """Names its marker on the timeline."""
+        return f"subtitle:{self.id}@{self.start:.3f}"
+
+
 class Sfx(Record):
     """A sound effect that starts at a moment of a block. The words and seconds say how the moment was found."""
 
@@ -146,6 +172,7 @@ class EditPlan(StoredRecord):
     sfx: list[Sfx] = []
     zooms: list[Zoom] = []
     music: list[Music] = []
+    subtitles: list[Subtitle] = []
     intro: Intro | None = None
     voiceovers: list[Voiceover] = []
     notes: list[str] = []

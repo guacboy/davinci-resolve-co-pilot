@@ -6,7 +6,7 @@ from fractions import Fraction
 
 from pydantic import Field
 
-from roughcut.intervals import subtract
+from roughcut.intervals import Interval, subtract
 from roughcut.plan.patch import Footage, find_block, find_words, read_entries
 from roughcut.schemas.base import Box, Record
 from roughcut.schemas.edit_plan import Zoom
@@ -118,6 +118,11 @@ class Shown:
     source_rate: Fraction
     number: int  # its place in the list it came from
 
+    @property
+    def source(self) -> Interval:
+        """Seconds of the recording."""
+        return float(self.source_start / self.source_rate), float((self.source_start + (self.end - self.start) * self.step) / self.source_rate)
+
     def frame(self, seconds: float) -> Fraction:
         return self.start + (Fraction(seconds) * self.source_rate - self.source_start) / self.step
 
@@ -153,8 +158,6 @@ def zoomed_parts(zooms: Iterable[Zoom], footage: list[Shown], rate: Fraction) ->
         for piece in footage:
             if piece.recording != zoom.recording:
                 continue
-            first = float(piece.source_start / piece.source_rate)
-            last = float((piece.source_start + (piece.end - piece.start) * piece.step) / piece.source_rate)
             for start, end in waiting:
                 left, right = max(piece.frame(start), piece.start), min(piece.frame(end), piece.end)
                 if right - left < 1:
@@ -162,7 +165,7 @@ def zoomed_parts(zooms: Iterable[Zoom], footage: list[Shown], rate: Fraction) ->
                 left = piece.start if left - piece.start < near else left
                 right = piece.end if piece.end - right < near else right
                 parts.append(ZoomedPart(zoom, piece, round(left), round(right)))
-            waiting = subtract(waiting, [(first, last)])
+            waiting = subtract(waiting, [piece.source])
         if any(part.end - part.start >= near for part in parts):
             # A zoom that reaches a little past a cut would flash up in the clip behind it.
             parts = [part for part in parts if part.end - part.start >= near or _fills(part)]

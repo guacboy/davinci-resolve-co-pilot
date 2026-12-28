@@ -61,7 +61,7 @@ The steps also run one at a time:
 | `roughcut ingest` | `chunk_index.json`: speech, silences and loud moments |
 | `roughcut plan` | `plans/edit_plan_v001.json`, with a new number each time |
 | `roughcut build` | A Resolve timeline from the newest plan, or from `--plan <file>` |
-| `roughcut finish` | A copy of your edited timeline with the zooms and music of the plan |
+| `roughcut finish` | A copy of your edited timeline with the zooms, music and subtitles of the plan |
 | `roughcut diff` | `final_cut.json`: what you kept and added. `diff_report.json`: how that differs from the plan |
 
 Run `roughcut diff projects/my-video.yaml` once the edit is finished, with its project open in Resolve. The
@@ -73,7 +73,7 @@ only transcribed once per recording, so repeat runs are faster.
 ## Let Claude direct the rough cut
 
 Claude Desktop can review the draft, cut or keep single sentences, place your sound effects, write intro and voiceover
-scripts, choose zooms and music from your folder, leave markers with ideas (such as a sound you could add), and build the timeline.
+scripts, choose zooms, subtitles and music from your folder, leave markers with ideas (such as a sound you could add), and build the timeline.
 It works through a small server on your computer and needs no API key. What Claude reads goes through your normal
 Claude subscription: transcripts, chapter summaries, measurements, the names of your sound effects and music, and still pictures of your
 footage, webcam included. Claude does not get the video files or any sound.
@@ -107,9 +107,9 @@ graphics memory while it runs. Git ignores `local_ai/`.
 Scripts to record are red markers in the timeline and in `workspace/<video_id>/voiceover_scripts.md`. Save your
 recordings in the `voiceover_dir` of the video, so `roughcut diff` can compare them with the scripts.
 
-**Add the zooms and the music.** Claude also writes down exact zooms: which words they cover, and whether they show your webcam (medium or
-large) or a detail of the game. For music, it names the file, where it starts and stops, and how loud it is. These are pink and purple
-markers at first. Adjust the cut and delete the markers of what you do not want.
+**Add the zooms, the music and the subtitles.** Claude also writes down exact zooms: which words they cover, and whether they show your webcam (medium or
+large) or a detail of the game. For music, it names the file, where it starts and stops, and how loud it is. For subtitles, it names
+the words. These are pink, purple and cream markers at first. Adjust the cut and delete the markers of what you do not want.
 Then save, leave your timeline open in Resolve and run:
 
 ```bash
@@ -123,6 +123,10 @@ webcam, saves a picture with a box around it and prints the line to add to the s
 
 The music goes on the Music track and follows the footage too. It is never placed over something you already have on that track. Its loud moments
 are between -30 and -20 dB, and you can change the volume of each clip as usual. Claude chooses by file name, folder and tag, because it cannot hear your music.
+
+Subtitles are for single lines, such as punchlines, and not for everything you say. They are normal Text+ titles on the track Subtitles, in white
+Open Sans ExtraBold with a black outline, so you can correct a word in the Inspector. Install the font
+[Open Sans](https://fonts.google.com/specimen/Open+Sans) before you use them. A line whose words you have cut is left out and listed.
 
 Every change is saved as a new plan version in `workspace/<video_id>/plans/`. To start over from the plain draft, run
 `roughcut plan`. `director_log.jsonl` shows how much text each step used.

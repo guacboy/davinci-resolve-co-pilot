@@ -12,11 +12,11 @@ Everything runs locally. The core loop makes no paid API calls.
    - fine-tuned local model
 3. **The builder** validates the plan and creates a new Resolve timeline from it.
 4. The user adjusts the cut in Resolve.
-5. **Finish** copies that timeline and carries out the zooms of the plan on the copy. The user completes the edit there.
+5. **Finish** copies that timeline and carries out the zooms, the music and the subtitles of the plan on the copy. The user completes the edit there.
 6. **The diff** compares the finished timeline with the raw recordings and produces training labels.
 
 A planner decides only these things: kept source ranges, sound effect placements (exact file names),
-markers with notes, zooms, and intro and voiceover scripts. Music and zooms are added in a second step, after the user's edit. It applies no other effects.
+markers with notes, zooms, music, subtitles, and intro and voiceover scripts. Zooms, music and subtitles are added in a second step, after the user's edit. It applies no other effects.
 
 ## Rules
 
@@ -159,7 +159,7 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
 - **Patches** name the plan version they are based on, and an older one is refused. Entries with a problem are named
   and left out while the rest is saved, so the director only sends the wrong ones again.
 - **Markers** sit on the first kept moment of their block. A marker on a block that is cut makes the plan invalid.
-  Colors: blue for memes and questions, pink for zooms, purple for music, cyan for sounds the user does not own yet,
+  Colors: blue for memes and questions, pink for zooms, purple for music, cream for subtitles, cyan for sounds the user does not own yet,
   red for scripts to record and sand for anything else. A marker of kind music is for a piece the user does not own.
 - **Sound effects** start with their block, right after some words of it, or a number of seconds later. The file name has
   to be in the library. Only the sound itself is placed, without the silence around it. When a file holds several sounds,
@@ -171,6 +171,9 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
   It can start or stop after certain words. `stop: cut` ends it abruptly, for a silence or a reaction. A piece ends when the next one starts,
   and the same file goes on where it stopped before. `patch_plan` warns when a file is shorter than the part it should play under.
   Like zooms, music is only a marker until `roughcut finish`.
+- **Subtitles** name a sentence, and optionally the words of it that are shown. `show` replaces words that were recognized wrong.
+  A line has at most 40 characters. A longer text is divided near its middle, at the end of a clause if there is one, and two lines are the limit.
+  The plan stores the time of every word. `patch_plan` warns when some of the words are cut or two subtitles overlap.
 - **Scripts** are one intro and any number of voiceovers, at most one per block. Their length is estimated from how fast
   the user speaks in the transcripts. A voiceover has room until the next words that are not cut or the next
   voiceover, and a plan with one that is more than 0.5 s too long is invalid. The builder adds a marker for each script
@@ -191,17 +194,18 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
 - An answer has at most about 14,000 characters and says how to get the rest. `director_log.jsonl` counts the characters
   and estimated tokens of every call. There is no limit per video yet.
 
-## Zooms and music after the user's edit
+## Zooms, music and subtitles after the user's edit
 
 `roughcut finish` works on the timeline that is open in Resolve and uses the plan in its name.
 
-1. A zoom or piece of music whose marker is gone is left out. That is how the user turns one down.
+1. A zoom, piece of music or subtitle whose marker is gone is left out. That is how the user turns one down.
 2. The project is backed up and the timeline is copied. All changes happen on the copy, which is deleted if anything fails.
 3. The footage of each zoom is looked up in the copy, so moved footage keeps its zoom. Footage that is there twice is zoomed the first time.
 4. Every zoom is a second copy of the footage, without sound, on the video track `Zooms` directly above the footage. Tracks above it move up,
    because Resolve can only add a track at the top. The color grade is copied too.
 5. The music goes on the audio track `Music`, which is added if it is missing.
-6. What was carried out loses its marker in the copy, also when only a part was possible. The others are listed with the reason.
+6. Subtitles are Text+ titles on the new video track `Subtitles` above all others, so each one can still be changed. This opens the Edit page.
+7. What was carried out loses its marker in the copy, also when only a part was possible. The others are listed with the reason.
 
 - Zooms start and end as hard cuts. One that starts or ends within 0.3 s of a cut or another zoom goes up to it.
 - A zoom that starts during another one takes over until it ends, so medium, large and medium again is possible.
@@ -220,6 +224,10 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
   already has something on the music track there.
 - A music track the user has turned off is turned on again, and their own clips on it are turned off instead.
 - Files are not repeated. One that is too short ends early and is listed, but the same file starts again when its next part would not fit.
+- Subtitles follow the mic. A line is shown from its first to its last word, for at least 0.7 s, and until the next line when that starts
+  within 0.3 s. When footage is there twice, the first place where all words are heard in their order counts, for both lines.
+- A line is not carried out when one of its words is cut, when the words are more than 2 s apart now, or when less than 0.3 s are left to read it.
+- Subtitles are lowercase in Open Sans ExtraBold, white with a thick black outline and a shadow. They sit in the center of the bottom half of the picture (a quarter of the height), so the viewer reads them without looking far from the middle. The font has to be installed.
 - `webcam` is one place for all recordings of a video. Without it, 60 stills are compared to find an area that stays in
   place, and the user confirms the result in `workspace/<video_id>/webcam.jpg`.
 

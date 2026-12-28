@@ -442,7 +442,7 @@ def test_sounds_and_scripts_are_saved_and_shown(desk):
     assert (plan.intro.text, plan.voiceovers[0].text, plan.voiceovers[0].at) == ("Can I win?", "We skip this.", 13.25)
     chunk = desk.ask("get_chunk", chapter_id="ch01")
     assert "{sfx boom.wav}" in chunk and "{voiceover over: We skip this.}" in chunk
-    assert "1 sound effects, 0 zooms, 0 pieces of music, 1 voiceovers, an intro" in desk.ask("get_chunk_index")
+    assert "1 sound effects, 0 zooms, 0 pieces of music, 0 subtitles, 1 voiceovers, an intro" in desk.ask("get_chunk_index")
 
 
 def test_only_the_wrong_sounds_and_scripts_are_named(desk):

@@ -13,12 +13,12 @@ from roughcut.plan.layout import TOUCHING, Layout
 from roughcut.planners.silence_baseline import MIN_CUT_SECONDS
 from roughcut.schemas.base import Record
 from roughcut.schemas.chunk_index import Chapter
-from roughcut.schemas.edit_plan import REASON, Edit, Keep, Marker, Music, Zoom
+from roughcut.schemas.edit_plan import REASON, Edit, Keep, Marker, Music, Subtitle, Zoom
 
 LONGEST_NAME = 40  # characters of an ID that are repeated in a problem
 LONGEST_FILE_NAME = 80  # the same for the name of a file
 Found = TypeVar("Found")
-Ranged = TypeVar("Ranged", Zoom, Music)
+Ranged = TypeVar("Ranged", Zoom, Music, Subtitle)
 
 
 class EditRequest(Record):
@@ -135,7 +135,7 @@ def place_marker(name: str, kind: str, note: str, keep: list[Keep], footage: Foo
 
 
 def place_range(item: Ranged, layout: Layout) -> Ranged:
-    """Put the marker of a zoom or a piece of music on its first kept moment. The validator reports it when there is none."""
+    """Put the marker of a zoom, a piece of music or a subtitle on its first kept moment. The validator reports it when there is none."""
     at = layout.first_moment(item.recording, item.start, item.end)
     return item.model_copy(update={"at": item.start if at is None else round(at, 6)})
 

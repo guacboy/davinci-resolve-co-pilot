@@ -23,6 +23,7 @@ from roughcut.plan.scripts import make_intro, place_voiceovers, read_voiceovers
 from roughcut.plan.sounds import place_sfx, read_sfx
 from roughcut.plan.speech import LONGEST_PAUSE_SECONDS, BrokenSpeech, Voice, broken_speech
 from roughcut.plan.store import latest_version, save_new_version
+from roughcut.plan.subtitles import read_subtitles, subtitle_problems
 from roughcut.plan.validate import validate_plan
 from roughcut.plan.zooms import detail_view, read_zooms
 from roughcut.planners.silence_baseline import MIN_CUT_SECONDS
@@ -47,7 +48,7 @@ MOST_PARTS = 4  # sounds of one file whose length is shown
 VOICEOVER_GAP, MOST_GAPS = 5.0, 5  # seconds, and how many cut gaps are named
 HARDLY_KEPT = 0.5  # seconds of a gap that are not worth a line
 LEAST_APART = 1.0  # seconds between two frames
-DIRECTED = ("edits", "markers", "sfx", "zooms", "music", "intro", "voiceovers", "notes")  # what a patch can change in a plan
+DIRECTED = ("edits", "markers", "sfx", "zooms", "music", "subtitles", "intro", "voiceovers", "notes")  # what a patch can change in a plan
 KEPT, CUT = 0.9, 0.1  # share of a block that is kept, for blocks shown as fully kept or cut
 
 
@@ -116,7 +117,7 @@ class Director:
         ]
         if any(getattr(plan, name) for name in DIRECTED):
             header.insert(1, (
-                f"{len(plan.edits)} blocks edited, {len(plan.markers)} markers, {len(plan.sfx)} sound effects, {len(plan.zooms)} zooms, {len(plan.music)} pieces of music, "
+                f"{len(plan.edits)} blocks edited, {len(plan.markers)} markers, {len(plan.sfx)} sound effects, {len(plan.zooms)} zooms, {len(plan.music)} pieces of music, {len(plan.subtitles)} subtitles, "
                 f"{len(plan.voiceovers)} voiceovers, {'an' if plan.intro else 'no'} intro. Notes: {' / '.join(plan.notes) or 'none'}"
             ))
         if plan.intro:
@@ -140,7 +141,7 @@ class Director:
             if block.is_gap and block.id not in edited and _overlap(block, kept) < max(HARDLY_KEPT, CUT * (block.end - block.start)):
                 hidden.append(block)
                 continue
-            added = [f"{{sfx {sound.file}}}" for sound in plan.sfx if sound.id == block.id] + _zooms_at(block, plan) + _music_at(block, plan) + _voiceovers_at(block, plan)
+            added = [f"{{sfx {sound.file}}}" for sound in plan.sfx if sound.id == block.id] + _zooms_at(block, plan) + _music_at(block, plan) + _subtitles_at(block, plan) + _voiceovers_at(block, plan)
             rows.append((block.id, " ".join([_block_row(block, item, kept, block.id in marked), *added])))
         header = [
             f"{chapter.id}, plan version {version}. IDs below start with {chapter.recording}_ (write {chapter.recording}_seg_0001)",
@@ -260,7 +261,8 @@ class Director:
     def _patch_plan(
         self, video: Video, version: int, model: str, edits: list = (), markers: list = (), remove_markers: list[str] = (),
         sfx: list = (), remove_sfx: list[str] = (), zooms: list = (), remove_zooms: list[str] = (),
-        music: list = (), remove_music: list[str] = (), voiceovers: list = (), remove_voiceovers: list[str] = (),
+        music: list = (), remove_music: list[str] = (), subtitles: list = (), remove_subtitles: list[str] = (),
+        voiceovers: list = (), remove_voiceovers: list[str] = (),
         intro: object = None, notes: list[str] | None = None,
     ) -> str:
         if not model.strip():
@@ -279,9 +281,10 @@ class Director:
         wanted_zooms, zoom_problems = read_zooms(zooms, footage)
         pieces = _music_lengths(video) if music or plan.music else {}
         wanted_music, found_problems = read_music(music, footage, pieces)
+        wanted_subtitles, unreadable = read_subtitles(subtitles, footage)
         wanted_voiceovers, voiceover_problems = read_voiceovers(voiceovers, footage)
         new_intro, intro_problems = (plan.intro, []) if intro is None else (None, []) if intro == {} else make_intro(intro, footage)
-        problems += marker_problems + sfx_problems + zoom_problems + found_problems + voiceover_problems + intro_problems + _note_problems(notes)
+        problems += marker_problems + sfx_problems + zoom_problems + found_problems + unreadable + voiceover_problems + intro_problems + _note_problems(notes)
         chosen = [merged[name] for name in footage.blocks if merged.get(name)]
         current_path = latest_version(video.plans)
         draft_name = plan.draft or current_path.name
@@ -292,10 +295,12 @@ class Director:
         sounds = {(sound.id, sound.file, sound.part, sound.after, sound.seconds): sound for sound in [*(old for old in plan.sfx if old.id not in remove_sfx), *wanted_sfx]}
         zoomed = {zoom.key: zoom for zoom in [*(old for old in plan.zooms if old.id not in remove_zooms), *wanted_zooms]}
         playing = {item.key: item for item in [*(old for old in plan.music if old.id not in remove_music), *wanted_music]}
+        written = {item.key: item for item in [*(old for old in plan.subtitles if old.id not in remove_subtitles), *wanted_subtitles]}
         scripts = {item.id: item for item in plan.voiceovers if item.id not in remove_voiceovers} | {item.id: item for item in wanted_voiceovers}
         for kind, names, present in (
             ("marker", remove_markers, plan.markers), ("sound effect", remove_sfx, plan.sfx),
-            ("zoom", remove_zooms, plan.zooms), ("music", remove_music, plan.music), ("voiceover", remove_voiceovers, plan.voiceovers),
+            ("zoom", remove_zooms, plan.zooms), ("music", remove_music, plan.music), ("subtitle", remove_subtitles, plan.subtitles),
+            ("voiceover", remove_voiceovers, plan.voiceovers),
         ):
             problems += [f"{name[:40]}: has no {kind} to remove" for name in names if name not in {item.id for item in present}]
         layout = Layout(keep)
@@ -307,6 +312,7 @@ class Director:
             "sfx": list({(sound.id, sound.file, sound.part, sound.at): sound for sound in placed_sfx}.values()),
             "zooms": [place_range(zoom, layout) for zoom in sorted(zoomed.values(), key=lambda zoom: (zoom.recording, zoom.start))],
             "music": [place_range(item, layout) for item in sorted(playing.values(), key=lambda item: (item.recording, item.start))],
+            "subtitles": [place_range(item, layout) for item in sorted(written.values(), key=lambda item: (item.recording, item.start))],
             "voiceovers": place_voiceovers(scripts.values(), layout, footage),
             "intro": plan.intro if intro_problems else new_intro,
             "style_guide_version": style_guide_version(video.config.workspace_dir),
@@ -323,7 +329,7 @@ class Director:
             if changed.keep != plan.keep:
                 lines.append("the cut changed: check it with read_cut before you build it")
             problems += validate_plan(changed, changed.recordings, library)
-            problems += music_problems(changed.music, layout, pieces)
+            problems += music_problems(changed.music, layout, pieces) + subtitle_problems(changed.subtitles, changed.keep)
             problems += [item.problem for item in broken_speech(changed.keep, footage.blocks, voices)]
         if plan.planner.name == PLANNER and plan.planner.model != changed.planner.model:
             lines.append(f"warning: version {current} was made by {plan.planner.model}, plans of two models cannot be compared fairly")
@@ -337,10 +343,10 @@ class Director:
         index = video.load_index()
         version, plan, footage = _current_plan(video, index)
         video.load_plan(latest_version(video.plans), [item.recording for item in index.recordings])
-        answer = f"version {version} is valid: {_result(plan, video)}, {len(plan.markers)} markers, {len(plan.sfx)} sound effects, {len(plan.zooms)} zooms, {len(plan.music)} pieces of music"
+        answer = f"version {version} is valid: {_result(plan, video)}, {len(plan.markers)} markers, {len(plan.sfx)} sound effects, {len(plan.zooms)} zooms, {len(plan.music)} pieces of music, {len(plan.subtitles)} subtitles"
         broken = broken_speech(plan.keep, footage.blocks, video.voices(index))
-        music = music_problems(plan.music, Layout(plan.keep), _music_lengths(video)) if plan.music else []
-        return "\n".join([answer, *music[:MOST_PROBLEMS], *(["but the user will hear these cuts:"] if broken else []), *(item.problem for item in broken[:MOST_PROBLEMS])])
+        doubtful = (music_problems(plan.music, Layout(plan.keep), _music_lengths(video)) if plan.music else []) + subtitle_problems(plan.subtitles, plan.keep)
+        return "\n".join([answer, *doubtful[:MOST_PROBLEMS], *(["but the user will hear these cuts:"] if broken else []), *(item.problem for item in broken[:MOST_PROBLEMS])])
 
     def _build_timeline(self, video: Video) -> str:
         _current_plan(video, video.load_index())
@@ -458,6 +464,10 @@ def _zooms_at(block: Block, plan: EditPlan) -> list[str]:
 
 def _music_at(block: Block, plan: EditPlan) -> list[str]:
     return [f"{{music {item.file} to {item.to}}}" for item in plan.music if item.id == block.id]
+
+
+def _subtitles_at(block: Block, plan: EditPlan) -> list[str]:
+    return [f"{{subtitle {' / '.join(line.text for line in item.lines)}}}" for item in plan.subtitles if item.id == block.id]
 
 
 def _music_lengths(video: Video) -> dict[str, float]:

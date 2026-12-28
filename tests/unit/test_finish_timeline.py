@@ -1,4 +1,4 @@
-"""roughcut finish on a fake Resolve: a copy with zooms and music, and the user's own timeline as it was."""
+"""roughcut finish on a fake Resolve: a copy with zooms, music and subtitles, and the user's own timeline as it was."""
 
 import random
 from copy import copy
@@ -9,6 +9,7 @@ from fakes import FakeClip, FakeItem, FakeResolve, FakeTimeline
 from test_director import LINES, Desk
 from test_library import write_beeps
 from test_music import play
+from test_subtitles import spoken, write
 
 from roughcut import cli
 from roughcut.config import load_project
@@ -61,6 +62,42 @@ class Item(FakeItem):
         return True
 
 
+class Title(Item):
+    """A Text+ title. It is its own Fusion composition and text tool."""
+
+    def __init__(self, timeline, start: int):
+        super().__init__(start, start + 300, kind="title")
+        self.timeline, self.inputs = timeline, {}
+
+    def SetPosition(self, target):
+        tracks, length = self.timeline.tracks["video"], self.end - self.start
+        for items in tracks.values():
+            if self in items:
+                items.remove(self)
+        tracks[target["trackIndex"]].append(self)
+        self.start, self.end = target["startFrame"], target["startFrame"] + length
+        return True
+
+    def SetEnd(self, end):
+        self.end = end
+        return True
+
+    def GetTrackTypeAndIndex(self):
+        return ["video", next(number for number, items in self.timeline.tracks["video"].items() if self in items)]
+
+    def GetFusionCompByIndex(self, _number):
+        return self
+
+    def GetToolList(self, _selected, _kind):
+        return {1: self}
+
+    def SetInput(self, name, value):
+        self.inputs[name] = value
+
+    def GetInput(self, name):
+        return self.inputs.get(name)
+
+
 class Timeline(FakeTimeline):
     def __init__(self, resolve, name: str, size=("1920", "1080")):
         super().__init__(name, "60")
@@ -68,6 +105,26 @@ class Timeline(FakeTimeline):
         self.settings |= {"timelineResolutionWidth": size[0], "timelineResolutionHeight": size[1]}
         self.names, self.locked, self.off, self.marks = ["Video 1"], set(), set(), {}
         self.audio = [{"name": "Backup mix", "locked": False, "enabled": True}]
+        self.playhead = ORIGIN
+
+    def GetStartTimecode(self):
+        return "01:00:00:00"
+
+    def SetCurrentTimecode(self, timecode):
+        hours, minutes, seconds, frames = map(int, timecode.split(":"))
+        self.playhead = ((hours * 60 + minutes) * 60 + seconds) * 60 + frames
+        return True
+
+    def InsertFusionTitleIntoTimeline(self, _name):
+        """Like in the Edit page, everything behind the playhead makes room."""
+        if self.resolve.page != "edit" or self.locked or any(track["locked"] for track in self.audio):
+            return None
+        for item in (item for tracks in self.tracks.values() for items in tracks.values() for item in items):
+            if item.end > self.playhead:
+                item.start, item.end = item.start + 300, item.end + 300
+        title = self.resolve.placed(Title(self, self.playhead))
+        self.tracks["video"][1].append(title)
+        return title
 
     def DuplicateTimeline(self, name):
         twin = Timeline(self.resolve, name)
@@ -142,6 +199,22 @@ class Resolve(FakeResolve):
     """Places zooms and music on the track that was asked for."""
 
     placed = staticmethod(lambda item: item)  # a test can damage the result here
+    page = "color"
+    fonts = {"Open Sans": {"Regular": "", "ExtraBold": ""}}
+
+    def OpenPage(self, page):
+        self.page = page
+        return True
+
+    def Fusion(self):
+        return self
+
+    @property
+    def FontManager(self):
+        return self
+
+    def GetFontList(self):
+        return self.fonts
 
     def _append_sound(self, timeline, span):
         if timeline.GetIsTrackLocked("audio", span["trackIndex"]):
@@ -202,8 +275,8 @@ def edit(resolve, recording):
 
 @pytest.fixture
 def finish(resolve, recording, tmp_path):
-    def run(timeline, *zooms, view=CORNER, music=(), tunes=TUNES):
-        return finish_timeline(resolve, "My Video", timeline, [(item, view) for item in zooms], [recording], tmp_path / "backups", music, tunes)
+    def run(timeline, *zooms, view=CORNER, music=(), tunes=TUNES, subtitles=()):
+        return finish_timeline(resolve, "My Video", timeline, [(item, view) for item in zooms], [recording], tmp_path / "backups", music, tunes, subtitles)
 
     return run
 
@@ -467,7 +540,7 @@ def test_command_with_an_old_plan(desk, resolve):
     desk.patch(1, markers=[{"id": "rec01_seg_0001", "kind": "zoom", "note": "his face"}])
     timeline = open_edit(resolve, desk, 2, (0, 900, 0, {}))
     timeline.marks = {60: "rec01_seg_0001"}
-    with pytest.raises(PlanError, match="no zooms or music with exact instructions"):
+    with pytest.raises(PlanError, match="no zooms, music or subtitles with exact instructions"):
         cli.finish(desk.video)
     assert (resolve.timelines, resolve.log) == ([timeline], [])
 
@@ -672,7 +745,170 @@ def test_command_with_music_only(desk, resolve, capsys):
     timeline.marks = {number: item.key for number, item in enumerate(desk.plan(2).music[:2])}
     cli.finish(desk.video)
     said = capsys.readouterr().out
-    assert "1 pieces of music are left out, because their markers are gone" in said and "0 zooms and 1 pieces of music" in said
+    assert "1 pieces of music are left out, because their markers are gone" in said and "0 zooms, 1 pieces of music and 0 subtitles" in said
     assert "gone.wav on rec01_seg_0002" in said.partition("markers are still there")[2]
     assert list(resolve.current.marks.values()) == [desk.plan(2).music[1].key]
     assert heard(resolve.current)[0][3] == pytest.approx(1.0, abs=0.3)
+
+
+def written(timeline) -> list[tuple[int, int, str]]:
+    """What is on the top video track."""
+    items = timeline.tracks["video"][len(timeline.names)]
+    return [(item.start - ORIGIN, item.end - ORIGIN, item.inputs["StyledText"]) for item in items]
+
+
+def test_copy_gets_the_subtitles_and_the_original_stays(resolve, edit, finish):
+    """Together with a zoom and music, and with locked tracks and a title of the user."""
+    lines, tune = [write(spoken(1, 2), spoken(2, 2)), write(spoken(50))], play("a", 10, 30)
+    original = with_music_track(edit(LONG, [(100, 200, 0, TITLE)], zooms=[zoom(1, 1, 3), tune, *lines]), locked=True)
+    original.locked = {1, 2}
+    before = original.state()
+    result = finish(original, zoom(1, 1, 3), music=[tune], subtitles=lines)
+    made = resolve.current
+    assert (result.zooms, result.music, result.subtitles, result.skipped, result.partial) == (1, 1, 2, [], [])
+    assert original.state() == before
+    assert made.names == ["Video 1", "Zooms", "Video 2", "Subtitles"]
+    assert written(made) == [(60, 120, "0"), (120, 180, "1"), (3000, 3120, "0")]
+    assert (on_track(made, "Video 1"), on_track(made, "Video 2")) == ([(0, 6000, 0)], [(100, 200, 0)])
+    assert (made.locked, made.audio[4]["locked"], made.marks, made.playhead) == ({1, 3}, True, {}, ORIGIN)
+
+
+def test_subtitles_do_not_change_the_labels(resolve, edit, finish, recording):
+    original = edit([(0, 300, 0), (300, 900, 330)])
+    finish(original, subtitles=[write(spoken(1))])
+    labels = [make_final_cut(read_pieces(timeline), "my-video", [recording], {}) for timeline in (original, resolve.current)]
+    assert (labels[0].kept, labels[0].shown) == (labels[1].kept, labels[1].shown)
+
+
+@pytest.mark.parametrize(("settings", "placed"), [
+    pytest.param({}, [(120, 240, "0")], id="mic 1 s later than the picture"),
+    pytest.param({"enabled": False}, [(60, 180, "0")], id="mic track turned off"),
+    pytest.param({"kind": "sfx"}, [(60, 180, "0")], id="no mic"),
+])
+def test_subtitles_follow_the_mic(resolve, edit, finish, recording, settings, placed):
+    original = with_music_track(edit([(0, 600, 0)]))
+    if "enabled" in settings:
+        original.audio[1]["enabled"] = False
+    number = None if "kind" in settings else 2
+    original.tracks["audio"][2] = [Item(ORIGIN + 60, ORIGIN + 660, 0, 600, clip=FakeClip(str(recording.path), "60"), kind="audio", audio_track=number)]
+    finish(original, subtitles=[write(spoken(1))])
+    assert written(resolve.current) == placed
+
+
+@pytest.mark.parametrize("turn", [90, 100, 130])
+def test_sound_cut_at_another_moment_than_the_picture(resolve, edit, finish, recording, turn):
+    """Without a mic track, the picture and the mix both count. 10 frames of silence are removed, the mix changes over at turn."""
+    clip = FakeClip(str(recording.path), "60")
+    original = edit([(0, 100, 0), (100, 600, 110)])
+    original.tracks["audio"][1] = [
+        Item(ORIGIN + start, ORIGIN + end, first, first + end - start, clip=clip, kind="audio", audio_track=1)
+        for start, end, first in ((0, turn, 0), (turn, 600, turn + 10))
+    ]
+    result = finish(original, subtitles=[write([(1, 1.4), (2.4, 3)])])
+    assert result.skipped == []
+    assert written(resolve.current) == [(60, 170, "0")]
+
+
+@pytest.mark.parametrize(("tracks", "placed"), [
+    pytest.param({1: [(0, 600, 0)], 2: [(30, 600, 0)], 3: [(0, 600, 0)]}, [(90, 210, "0")], id="mic before mix"),
+    pytest.param({1: [(30, 600, 0)], 3: [(0, 600, 0)]}, [(90, 210, "0")], id="mix before game and picture"),
+    pytest.param({3: [(0, 600, 0)]}, [(60, 180, "0")], id="game and picture"),
+    pytest.param({1: [(0, 600, 0)], 2: [(300, 600, 300)]}, [], id="mic only later"),
+    pytest.param({1: [(300, 600, 300)]}, [], id="mix deleted there"),
+    pytest.param({2: [(0, 90, 0)], 3: [(90, 600, 90)]}, [], id="mic ends inside the line"),
+])
+def test_subtitles_follow_one_source(resolve, edit, finish, recording, tracks, placed):
+    """The embedded tracks are 1 mix, 2 mic and 3 game. A line that cannot be heard in the source is listed."""
+    original, clip = with_music_track(edit([(0, 600, 0)])), FakeClip(str(recording.path), "60")
+    for number, items in tracks.items():
+        original.tracks["audio"][number] = [
+            Item(ORIGIN + start, ORIGIN + end, first, first + end - start, clip=clip, kind="audio", audio_track=number) for start, end, first in items
+        ]
+    result = finish(original, subtitles=[write(spoken(1))])
+    assert (written(resolve.current) if result.timeline else [], len(result.skipped)) == (placed, 0 if placed else 1)
+
+
+def test_one_recording_without_a_mic_track(resolve, edit, recording, new_recording, tmp_path):
+    """The other one still follows its mic, which is 1 s later than the picture."""
+    second = new_recording(2, frames=6000)
+    clips = [FakeClip(str(item.path), "60") for item in (recording, second)]
+    original = with_music_track(edit([(0, 600, 0), (600, 1200, 0, {"clip": clips[1]})]))
+    original.tracks["audio"][2] = [Item(ORIGIN + 60, ORIGIN + 600, 0, 540, clip=clips[0], kind="audio", audio_track=2)]
+    wanted = [write(spoken(1)), write(spoken(1), recording="rec02")]
+    result = finish_timeline(resolve, "My Video", original, [], [recording, second], tmp_path, subtitles=wanted)
+    assert (written(resolve.current), result.skipped) == ([(120, 240, "0"), (660, 780, "0")], [])
+
+
+def test_own_track_named_subtitles_is_left_alone(resolve, edit, finish):
+    original = edit(LONG, [(100, 200, 0, TITLE)])
+    original.names[1] = "Subtitles"
+    finish(original, subtitles=[write(spoken(1))])
+    assert resolve.current.names == ["Video 1", "Subtitles", "Subtitles"]
+    assert (on_track(resolve.current, "Subtitles"), written(resolve.current)) == ([(100, 200, 0)], [(60, 180, "0")])
+
+
+@pytest.mark.parametrize("fonts", [None, {}, {"Open Sans": {"Regular": "", "Bold": ""}}])
+def test_missing_font_only_stops_subtitles(resolve, edit, finish, fonts):
+    resolve.fonts = fonts
+    original = edit(LONG)
+    with pytest.raises(BuildError, match="need the font Open Sans"):
+        finish(original, subtitles=[write(spoken(1))])
+    assert (resolve.timelines, resolve.log) == ([original], [])
+    assert finish(original, zoom(1, 1, 3)).zooms == 1
+
+
+def no_edit_page(resolve):
+    resolve.OpenPage = lambda page: False
+
+
+def refused_title(resolve):
+    resolve.placed = lambda title: None
+
+
+def title_that_stays(resolve):
+    def freeze(title):
+        title.SetPosition = lambda target: False
+        return title
+
+    resolve.placed = freeze
+
+
+def ignored_text(resolve):
+    def freeze(title):
+        title.SetInput = lambda name, value: None
+        return title
+
+    resolve.placed = freeze
+
+
+@pytest.mark.parametrize("damage", [no_edit_page, refused_title, title_that_stays, ignored_text, stop_by_the_user])
+def test_failure_while_writing_subtitles_removes_the_copy(resolve, edit, finish, damage):
+    original = with_music_track(edit(LONG), locked=True)
+    before = original.state()
+    damage(resolve)
+    with pytest.raises((BuildError, KeyboardInterrupt)):
+        finish(original, subtitles=[write(spoken(1))])
+    assert (resolve.timelines, resolve.current, original.state()) == ([original], original, before)
+
+
+@pytest.mark.parametrize("answer", [False, True])
+def test_playhead_that_does_not_move_never_pushes_the_footage(resolve, edit, finish, monkeypatch, answer):
+    """A title that is inserted in the middle of the footage moves everything behind it."""
+    monkeypatch.setattr(Timeline, "SetCurrentTimecode", lambda self, timecode: answer)
+    original = edit(LONG)
+    with pytest.raises(BuildError):
+        finish(original, subtitles=[write(spoken(1))])
+    assert (resolve.timelines, resolve.current) == ([original], original)
+
+
+def test_command_with_subtitles_only(desk, resolve, capsys):
+    """No webcam is needed. One marker is gone, and one line was cut and keeps its marker."""
+    desk.patch(1, subtitles=[{"id": f"rec01_seg_000{number}"} for number in (1, 2, 3)])
+    timeline = open_edit(resolve, desk, 2, (0, 600, 0, {}), (600, 1200, 4500, {}))
+    keys = [item.key for item in desk.plan(2).subtitles]
+    timeline.marks = dict(enumerate(keys[:2]))
+    cli.finish(desk.video)
+    said = capsys.readouterr().out
+    assert "1 subtitles are left out, because their markers are gone" in said and "0 pieces of music and 1 subtitles" in said
+    assert 'subtitle "then it explodes" on rec01_seg_0002' in said.partition("markers are still there")[2]
+    assert (written(resolve.current), list(resolve.current.marks.values())) == ([(60, 150, "first we go left")], [keys[1]])

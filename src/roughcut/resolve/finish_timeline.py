@@ -1,4 +1,4 @@
-"""Carry out the director's zooms and music on a copy of the timeline the user has adjusted. The user's own timeline is never changed."""
+"""Carry out the director's zooms, music and subtitles on a copy of the timeline the user has adjusted. The user's own timeline is never changed."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -6,15 +6,18 @@ from fractions import Fraction
 from pathlib import Path
 
 from roughcut.diff.classify import path_key
+from roughcut.diff.final_cut import AUDIO_NAMES
 from roughcut.errors import BuildError
 from roughcut.intervals import subtract
 from roughcut.plan.music import PlacedMusic, Tune, place_tunes
+from roughcut.plan.subtitles import PlacedSubtitle, place_subtitles
 from roughcut.plan.zooms import SHORTEST_SECONDS, Shown, View, ZoomedPart, zoomed_parts
 from roughcut.resolve.project import back_up, free_name, open_project
 from roughcut.resolve.read_timeline import Piece, read_pieces
 from roughcut.resolve.sounds import add_sounds, known_clips
+from roughcut.resolve.subtitles import add_subtitles, check_font
 from roughcut.resolve.tracks import MUSIC_TRACK, ZOOM_TRACK
-from roughcut.schemas.edit_plan import Music, Zoom
+from roughcut.schemas.edit_plan import Music, Subtitle, Zoom
 from roughcut.schemas.recording import Recording
 
 # Properties of a clip that show the user has already framed it.
@@ -30,9 +33,10 @@ CLOSE = 0.01  # difference that rounding in Resolve can cause
 class Finished:
     timeline: str | None  # None when there was nothing to add, so no copy was kept
     zooms: int
-    skipped: list[tuple[Zoom | Music, str]]  # with the reason. Their markers stay.
-    partial: list[tuple[Zoom | Music, str]]  # carried out, but not everywhere
+    skipped: list[tuple[Zoom | Music | Subtitle, str]]  # with the reason. Their markers stay.
+    partial: list[tuple[Zoom | Music | Subtitle, str]]  # carried out, but not everywhere
     music: int = 0
+    subtitles: int = 0
 
 
 def edited_timeline(resolve, project_name: str):
@@ -52,9 +56,9 @@ def marker_keys(timeline) -> set[str]:
 
 def finish_timeline(
     resolve, project_name: str, original, zooms: Sequence[tuple[Zoom, View]], recordings: list[Recording], backup_dir: Path,
-    music: Sequence[Music] = (), tunes: Mapping[str, Tune] | None = None,
+    music: Sequence[Music] = (), tunes: Mapping[str, Tune] | None = None, subtitles: Sequence[Subtitle] = (),
 ) -> Finished:
-    """Back up the project, copy the timeline and add the zooms and the music to the copy. If anything fails, the copy is removed again.
+    """Back up the project, copy the timeline and add the zooms, the music and the subtitles to the copy. If anything fails, the copy is removed again.
 
     The tunes are the measured music files by name.
     """
@@ -64,6 +68,8 @@ def finish_timeline(
     for recording in recordings:
         if recording.id in {zoom.recording for zoom, _ in zooms} and abs(recording.width / recording.height - size[0] / size[1]) > SAME_SHAPE:
             raise BuildError(f"{recording.path.name} has another shape than the timeline ({recording.width}x{recording.height} and {size[0]}x{size[1]}), so zooms cannot be placed")
+    if subtitles:
+        check_font(resolve)
     back_up(resolve.GetProjectManager(), project_name, backup_dir)
     name = free_name(project, f"{original.GetName()} finished")
     timeline = original.DuplicateTimeline(name)
@@ -80,21 +86,31 @@ def finish_timeline(
             taken = [(item.GetStart() - timeline.GetStartFrame(), item.GetEnd() - timeline.GetStartFrame()) for item in _music_items(timeline)]
             placed, silent, shortened = place_tunes(music, _all_footage(finished.pieces, finished.frame_rate, recordings), finished.frame_rate, tunes or {}, taken)
             skipped, partial = skipped + silent, partial + shortened
-        if not parts and not placed:
+        lines: list[PlacedSubtitle] = []
+        if subtitles:
+            heard = _heard_footage(finished.pieces, finished.frame_rate, recordings)
+            lines, unread, halved = place_subtitles(subtitles, heard, finished.frame_rate, timeline.GetEndFrame() - timeline.GetStartFrame())
+            skipped, partial = skipped + unread, partial + halved
+        done = {part.zoom.key for part in parts} | {part.music.key for part in placed} | {line.subtitle.key for line in lines}
+        if not done:
             project.SetCurrentTimeline(original)
             project.GetMediaPool().DeleteTimelines([timeline])
         if parts:
             _add_zooms(project.GetMediaPool(), timeline, parts, finished.pieces, {zoom.key: view for zoom, view in zooms}, size)
         if placed:
             _add_music(project.GetMediaPool(), timeline, placed)
-        for key in {part.zoom.key for part in parts} | {part.music.key for part in placed}:
+        if lines:
+            add_subtitles(resolve, timeline, lines)
+        for key in done:
             # What is left are the notes that nobody has carried out yet.
             timeline.DeleteMarkerByCustomData(key)
     except BaseException:
         project.SetCurrentTimeline(original)
         project.GetMediaPool().DeleteTimelines([timeline])
         raise
-    return Finished(name if parts or placed else None, len({part.zoom.key for part in parts}), skipped, partial, len(placed))
+    return Finished(
+        name if done else None, len({part.zoom.key for part in parts}), skipped, partial, len(placed), len({line.subtitle.key for line in lines}),
+    )
 
 
 def _plan_parts(
@@ -197,6 +213,18 @@ def _all_footage(pieces: list[Piece], rate: Fraction, recordings: list[Recording
     known = {path_key(recording.path): recording for recording in recordings}
     sources = [_recording(piece, known) for piece in pieces]
     return [_part(piece, number, source, rate, piece.start, piece.end) for number, (piece, source) in enumerate(zip(pieces, sources)) if source and piece.speed > 0]
+
+
+def _heard_footage(pieces: list[Piece], rate: Fraction, recordings: list[Recording]) -> list[Shown]:
+    """Where the voice is: the mic of each recording, or else its mix. The picture or other sound counts only without both."""
+    by_recording: dict[str, list[Shown]] = {}
+    for shown in _all_footage(pieces, rate, recordings):
+        by_recording.setdefault(shown.recording, []).append(shown)
+    heard: list[Shown] = []
+    for footage in by_recording.values():
+        tracks = ([shown for shown in footage if pieces[shown.number].audio_track == AUDIO_NAMES.index(name) + 1] for name in ("mic", "mix"))
+        heard += next(filter(None, tracks), footage)
+    return heard
 
 
 def _part(piece: Piece, number: int, source: str, rate: Fraction, start: Fraction, end: Fraction) -> Shown:
