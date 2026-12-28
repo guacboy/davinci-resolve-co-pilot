@@ -1,7 +1,8 @@
-"""Command line: roughcut <ingest|plan|build|cut|diff|profile> projects/<video_id>.yaml, or roughcut <library|dataset|train|evaluate>"""
+"""Command line: roughcut <ingest|plan|build|cut|finish|diff|profile> projects/<video_id>.yaml, or roughcut <library|dataset|train|evaluate>"""
 
 import argparse
 import sys
+from contextlib import suppress
 from functools import cache
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from roughcut.media.probe import layout_warnings, probe_recording
 from roughcut.media.recordings import find_recordings, list_recordings, list_videos
 from roughcut.plan.store import latest_version, plan_in_name, save_new_version
 from roughcut.plan.validate import validate_plan
+from roughcut.plan.zooms import detail_view, webcam_view
 from roughcut.planners.local_planner import NAME as LOCAL
 from roughcut.planners.local_planner import ask_about
 from roughcut.planners.local_planner import make_plan as make_local_plan
@@ -28,10 +30,13 @@ from roughcut.planners.silence_baseline import NAME as SILENCE
 from roughcut.profiler.combine import style_distance
 from roughcut.profiler.policy import target_path, update_policy
 from roughcut.resolve.bridge import connect
+from roughcut.resolve.finish_timeline import edited_timeline, finish_timeline, marker_keys
 from roughcut.resolve.read_timeline import read_timeline
 from roughcut.schemas.chunk_index import Chapter, ChunkIndex, RecordingIndex
+from roughcut.schemas.edit_plan import EditPlan, Zoom
 from roughcut.schemas.evaluation import PlannerResult
 from roughcut.schemas.final_cut import FinalCut, VoiceoverTake
+from roughcut.schemas.recording import Recording
 from roughcut.schemas.sound_library import SoundLibrary
 from roughcut.style_guide import style_guide_version
 from roughcut.training.dataset import write_dataset
@@ -95,15 +100,80 @@ def build(video: Video, plan_path: Path | None = None) -> None:
     print(build_rough_cut(video, plan_path, connect))
 
 
+def _plan_of(video: Video, timeline_name: str, recordings: list[Recording], plan_path: Path | None) -> tuple[Path, EditPlan]:
+    """The plan a timeline was built from."""
+    path = plan_path or plan_in_name(timeline_name, video.plans)
+    if not path:
+        path = latest_version(video.plans)
+        print(f"warning: the name {timeline_name} holds no plan, so the newest one is used, {path.name}")
+    return path, video.load_plan(path, recordings, needs_sounds=False)
+
+
+def finish(video: Video, plan_path: Path | None = None) -> None:
+    """Carry out the zooms of the plan on a copy of the timeline that is open."""
+    recordings = [item.recording for item in video.load_index().recordings]
+    resolve = connect()
+    timeline = edited_timeline(resolve, video.project.resolve_project_name)
+    path, edit_plan = _plan_of(video, timeline.GetName(), recordings, plan_path)
+    if not edit_plan.zooms:
+        raise PlanError(f"{path.name} has no zooms with exact instructions, so there is nothing to carry out")
+    markers = marker_keys(timeline)
+    wanted = [zoom for zoom in edit_plan.zooms if zoom.key in markers]
+    if len(wanted) < len(edit_plan.zooms):
+        print(f"{len(edit_plan.zooms) - len(wanted)} zooms are left out, because their markers are gone")
+    if not wanted:
+        return
+    webcam = video.project.webcam
+    if not webcam and any(zoom.size != "detail" for zoom in wanted):
+        raise ConfigError(_webcam_question(video, recordings))
+    views = [(zoom, detail_view(zoom.box) if zoom.size == "detail" else webcam_view(webcam, zoom.size)) for zoom in wanted]
+    finished = finish_timeline(
+        resolve, video.project.resolve_project_name, timeline, [(zoom, view) for zoom, view in views if view],
+        recordings, video.workspace / "backups",
+    )
+    if finished.timeline:
+        print(f"made the timeline {finished.timeline} with {finished.zooms} zooms. {timeline.GetName()} is unchanged")
+    else:
+        print("no zoom could be added, so there is no new timeline")
+    if finished.partial:
+        print("only partly carried out:")
+    for zoom, reason in finished.partial:
+        print(f"  {_zoom_line(zoom)}: a part of it was left out, {reason}")
+    skipped = finished.skipped + [(zoom, "the webcam already has that size") for zoom, view in views if not view]
+    if skipped:
+        print("not carried out, the markers are still there:")
+    for zoom, reason in sorted(skipped, key=lambda entry: (entry[0].recording, entry[0].start)):
+        print(f"  {_zoom_line(zoom)}: {reason}")
+
+
+def _zoom_line(zoom: Zoom) -> str:
+    return f"{zoom.size} zoom on {zoom.id} ({zoom.recording} {clock(zoom.start)})"
+
+
+def _webcam_question(video: Video, recordings: list[Recording]) -> str:
+    box, picture = None, video.workspace / "webcam.jpg"
+    # OpenCV is slow to load, and other commands work without it.
+    with suppress(ImportError):
+        from roughcut.media.webcam import draw_webcam, find_webcam
+
+        print("looking for the webcam", flush=True)
+        box = find_webcam(recordings)
+    if not box or not draw_webcam(recordings, box, picture):
+        return (
+            "the webcam was not found. Add its place to the settings file of the video, in percent of the picture "
+            "(left, top, right, bottom), such as\nwebcam: [75, 75, 100, 100]"
+        )
+    return (
+        f"check the yellow box in {picture}. If it fits your webcam, add this line to the settings file of the video and run finish again. "
+        f"If not, change the numbers (left, top, right, bottom in percent):\nwebcam: {box}"
+    )
+
+
 def diff(video: Video, plan_path: Path | None = None) -> None:
     index = video.load_index()
     recordings = [item.recording for item in index.recordings]
     timeline = read_timeline(connect(), video.project.resolve_project_name)
-    path = plan_path or plan_in_name(timeline.name, video.plans)
-    if not path:
-        path = latest_version(video.plans)
-        print(f"warning: the name {timeline.name} holds no plan, so the edit is compared with the newest one, {path.name}")
-    edit_plan = video.load_plan(path, recordings, needs_sounds=False)
+    path, edit_plan = _plan_of(video, timeline.name, recordings, plan_path)
     final = make_final_cut(timeline, video.project.video_id, recordings, folder_kinds(video.config, video.project))
     voiceovers = _voiceovers(video, final)
     guide = style_guide_version(video.config.workspace_dir)
@@ -295,7 +365,8 @@ def cut(video: Video) -> None:
     build(video)
 
 
-COMMANDS = {"ingest": ingest, "plan": plan, "build": build, "cut": cut, "diff": diff}
+COMMANDS = {"ingest": ingest, "plan": plan, "build": build, "cut": cut, "finish": finish, "diff": diff}
+WITH_PLAN = ("build", "finish", "diff")
 FOR_ALL_VIDEOS = {"dataset": dataset, "train": train, "evaluate": evaluate}
 FEW_VIDEOS = 3
 PROFILE, LIBRARY = "profile", "library"
@@ -304,16 +375,16 @@ WITHOUT_VIDEO = (PROFILE, LIBRARY, *FOR_ALL_VIDEOS)
 
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="roughcut", description="Turn OBS recordings into a rough cut in Resolve.")
-    parser.add_argument("command", choices=[*COMMANDS, *WITHOUT_VIDEO], help="cut runs ingest, plan and build, diff reads the finished edit, profile measures reference videos, library lists your sounds, dataset collects training examples, train teaches the local model, evaluate compares plans with finished edits")
+    parser.add_argument("command", choices=[*COMMANDS, *WITHOUT_VIDEO], help="cut runs ingest, plan and build, finish adds the zooms to a copy of your edited timeline, diff reads the finished edit, profile measures reference videos, library lists your sounds, dataset collects training examples, train teaches the local model, evaluate compares plans with finished edits")
     parser.add_argument("project", type=Path, nargs="?", help="settings file of the video, projects/<video_id>.yaml (optional for profile, unused for library, dataset, train and evaluate)")
     parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="shared settings (default: config.yaml)")
-    parser.add_argument("--plan", type=Path, help="build this plan, or compare the edit with it")
+    parser.add_argument("--plan", type=Path, help="build this plan, carry out its zooms, or compare the edit with it")
     parser.add_argument("--planner", choices=[SILENCE, LOCAL], default=SILENCE, help="for plan: remove only silence, or let the local model decide")
     options = parser.parse_args(arguments)
     if options.planner != SILENCE and options.command != "plan":
         parser.error("--planner only works with plan")
-    if options.plan and options.command not in ("build", "diff"):
-        parser.error("--plan only works with build and diff")
+    if options.plan and options.command not in WITH_PLAN:
+        parser.error("--plan only works with build, finish and diff")
     if not options.project and options.command not in WITHOUT_VIDEO:
         parser.error(f"{options.command} needs the settings file of a video")
     for stream in (sys.stdout, sys.stderr):

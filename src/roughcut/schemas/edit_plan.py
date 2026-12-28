@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from roughcut.schemas.base import Record, StoredRecord
+from roughcut.schemas.base import Box, Record, StoredRecord
 from roughcut.schemas.recording import Recording
 
 BLOCK_ID = r"^rec\d{2,}_(seg_\d{4,}|gap_\d{4,}(_\d+)?)$"
@@ -47,6 +47,26 @@ class Marker(Record):
     file: str | None = None  # music: name in the music library
     recording: str
     at: float  # source seconds
+
+
+class Zoom(Record):
+    """A larger picture for a part of the footage. It is carried out after the user has adjusted the cut."""
+
+    id: str = Field(pattern=BLOCK_ID)
+    to: str | None = Field(None, pattern=BLOCK_ID)
+    size: Literal["medium", "large", "detail"]  # of the webcam, or a detail of the game
+    box: Box | None = None  # detail: the part to show
+    text: str | None = None  # the words it covers, when it is not the whole block
+    note: str = Field("", max_length=200)
+    recording: str
+    start: float  # source seconds
+    end: float
+    at: float  # the first kept moment
+
+    @property
+    def key(self) -> str:
+        """Names its marker on the timeline."""
+        return f"{self.id}@{self.start:.3f}"
 
 
 class Sfx(Record):
@@ -99,6 +119,7 @@ class EditPlan(StoredRecord):
     edits: list[Edit] = []
     markers: list[Marker] = []
     sfx: list[Sfx] = []
+    zooms: list[Zoom] = []
     intro: Intro | None = None
     voiceovers: list[Voiceover] = []
     notes: list[str] = []

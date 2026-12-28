@@ -9,6 +9,7 @@ import yaml
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, ValidationInfo, field_validator
 
 from roughcut.errors import ConfigError
+from roughcut.schemas.base import Box
 
 FORBIDDEN_IN_NAMES = '<>:"/\\|?*'
 NO_BREAK_SPACE = "\xa0"
@@ -146,6 +147,7 @@ class Project(Settings):
     voiceover_dir: OptionalFolder = None
     final_video_dir: OptionalFolder = None
     recording_order: list[str] = []
+    webcam: Box | None = None  # where the webcam is in the recordings, in percent
 
 
 SettingsType = TypeVar("SettingsType", bound=Settings)

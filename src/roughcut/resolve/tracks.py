@@ -2,6 +2,7 @@
 
 BACKUP_TRACK = 1
 EMBEDDED_TRACK_NAMES = ("Backup mix", "Mic", "Game")
+ZOOM_TRACK = "Zooms"  # a video track
 
 # Green and yellow belong to the user: edit notes and beat timing. Blue is for memes and questions in the style guide.
 # Red is for everything the user records.

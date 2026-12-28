@@ -109,7 +109,7 @@ def test_unreadable_recording_is_named(tmp_path, content):
 def test_large_picture_is_saved_with_less_quality(monkeypatch, spread, quality):
     """Colored static around gray. Claude Desktop refuses answers over 1 MB, and base64 adds a third."""
     static = np.random.default_rng(1).integers(128 - spread // 2, 129 + spread // 2, (HEIGHT, WIDTH, 3)).clip(0, 255).astype(np.uint8)
-    monkeypatch.setattr(frames, "_read", lambda _moment: static)
+    monkeypatch.setattr(frames, "read_frame", lambda *_: static)
     used, encode = [], cv2.imencode
     monkeypatch.setattr(cv2, "imencode", lambda kind, picture, options: (used.append(options[1]), encode(kind, picture, options))[1])
     sheet = make_sheet([Moment(Path("x"), 0, "x")] * 20, "")

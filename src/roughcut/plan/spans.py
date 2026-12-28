@@ -47,6 +47,10 @@ def plan_pins(plan: EditPlan) -> list[Pin]:
         pins.append(Pin("intro", "intro", plan.intro.text + teaser, plan.keep[0].recording, plan.keep[0].start))
     pins += [Pin(item.id, item.kind, f"{item.file}: {item.note}" if item.file else item.note, item.recording, item.at) for item in plan.markers]
     pins += [
+        Pin(item.key, "zoom", f"{item.size} zoom, {item.end - item.start:.1f} s{f': {item.note}' if item.note else ''}", item.recording, item.at)
+        for item in plan.zooms
+    ]
+    pins += [
         Pin(item.id, "voiceover", f"{item.purpose}, about {item.seconds:.0f} s: {item.text}", item.recording, item.at)
         for item in plan.voiceovers
     ]

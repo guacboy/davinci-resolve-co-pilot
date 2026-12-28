@@ -11,17 +11,18 @@ Everything runs locally. The core loop makes no paid API calls.
    - Claude Desktop, connected through this project's MCP server
    - fine-tuned local model
 3. **The builder** validates the plan and creates a new Resolve timeline from it.
-4. The user finishes the edit in Resolve.
-5. **The diff** compares the finished timeline with the raw recordings and produces training labels.
+4. The user adjusts the cut in Resolve.
+5. **Finish** copies that timeline and carries out the zooms of the plan on the copy. The user completes the edit there.
+6. **The diff** compares the finished timeline with the raw recordings and produces training labels.
 
 A planner decides only these things: kept source ranges, sound effect placements (exact file names),
-markers with notes, and intro and voiceover scripts. It never places music or applies effects.
+markers with notes, zooms, and intro and voiceover scripts. It never places music or applies other effects.
 
 ## Rules
 
 - Stages communicate through schema-validated files. Plans are immutable versions. Each version names the one
   before it and holds all edits of the director, so the versions are the patch log.
-- Resolve changes only through `validate_plan`, `patch_plan` and `build_timeline`.
+- Resolve changes only through `validate_plan`, `patch_plan`, `build_timeline` and the command `roughcut finish`.
 - Every build exports a `.drp` backup first and creates a new timeline. It never edits an existing one.
 - Dead air requires a silent mic track. In pauses over 2 seconds it also requires no notable event on the game track.
 - Cuts keep 20 to 200 ms of padding, 40 ms unless the settings say otherwise.
@@ -39,7 +40,7 @@ Both are ignored by git and have a committed example.
 | File | Keys |
 |---|---|
 | `config.yaml` | `library.sfx_dir`, `library.music_dir`, `library.png_dir`, `library.green_screen_dir`, `workspace_dir`, `dead_air.mic_silence_db`, `dead_air.min_silence_seconds`, `dead_air.game_event_db`, `dead_air.padding_ms`, `transcription.model`, `transcription.language`, `summarizer.server`, `summarizer.model`, `local_planner.server`, `local_planner.model`, `local_planner.adapter`, `trainer.model`, `trainer.converter`, `references` |
-| `projects/<video_id>.yaml` | `video_id`, `resolve_project_name`, `raw_footage_dir`, `voiceover_dir`, `final_video_dir`, `recording_order` |
+| `projects/<video_id>.yaml` | `video_id`, `resolve_project_name`, `raw_footage_dir`, `voiceover_dir`, `final_video_dir`, `recording_order`, `webcam` |
 
 - Configured folders are read in place and never modified.
 - When folders are nested, the most specific one decides a clip's type. Two roles on one folder is an error.
@@ -138,7 +139,7 @@ Reading the rendered video when the timeline is gone (Demucs and Whisper) is not
 ## Director
 
 Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_index`, `get_chunk`,
-`get_frames`, `read_cut`, `get_sfx_library`, `get_music_library`, `get_style_policy`, `get_reference_profile`, `get_last_diff_report`, `patch_plan`, `validate_plan`,
+`get_frames`, `get_still`, `read_cut`, `get_sfx_library`, `get_music_library`, `get_style_policy`, `get_reference_profile`, `get_last_diff_report`, `patch_plan`, `validate_plan`,
 `build_timeline`, `get_style_guide_version` and `sync_style_guide`.
 
 - **Chapters** last about 4 minutes, or a fortieth of all footage if that is longer. They end at the longest pause
@@ -163,6 +164,9 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
 - **Sound effects** start with their block, right after some words of it, or a number of seconds later. The file name has
   to be in the library. Only the sound itself is placed, without the silence around it. When a file holds several sounds,
   `part` chooses one, otherwise the first one plays. The builder uses a second track only for overlaps and ends a sound with the last picture.
+- **Zooms** name a block or a range, and optionally the words or seconds they cover. `medium` makes the webcam 50% of the screen
+  wide and `large` 62.5%. `detail` names a box in percent of the picture, which then fills about 60% of the screen. `get_still` shows a moment with
+  rulers, or what a box would show. Each zoom gets a marker, and nothing else happens until `roughcut finish`.
 - **Scripts** are one intro and any number of voiceovers, at most one per block. Their length is estimated from how fast
   the user speaks in the transcripts. A voiceover has room until the next words that are not cut or the next
   voiceover, and a plan with one that is more than 0.5 s too long is invalid. The builder adds a marker for each script
@@ -182,6 +186,26 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
   to the target. The habits are the average of the five newest finished videos. Without any, the aim is the target.
 - An answer has at most about 14,000 characters and says how to get the rest. `director_log.jsonl` counts the characters
   and estimated tokens of every call. There is no limit per video yet.
+
+## Zooms after the user's edit
+
+`roughcut finish` works on the timeline that is open in Resolve and uses the plan in its name.
+
+1. A zoom whose marker is gone is left out. That is how the user turns one down.
+2. The project is backed up and the timeline is copied. All changes happen on the copy, which is deleted if anything fails.
+3. The footage of each zoom is looked up in the copy, so moved footage keeps its zoom. Footage that is there twice is zoomed the first time.
+4. Every zoom is a second copy of the footage, without sound, on the video track `Zooms` directly above the footage. Tracks above it move up,
+   because Resolve can only add a track at the top. The color grade is copied too.
+5. Zooms that were carried out lose their marker in the copy, also when only a part was possible. The others are listed with the reason.
+
+- Zooms start and end as hard cuts. One that starts or ends within 0.3 s of a cut or another zoom goes up to it.
+- A zoom that starts during another one takes over until it ends, so medium, large and medium again is possible.
+- The webcam grows in proportion to the space around it, so it stays inside the picture in any corner or at any edge.
+- Not carried out: less than half a second of footage is left, the speed was changed, the clip has a Fusion effect, or the
+  user has already changed its framing, such as zoom, position, crop, rotation or opacity. Keyframes from the Edit page cannot be read, so those zooms are not noticed.
+- The timeline needs the shape of the recordings, such as 16:9.
+- `webcam` is one place for all recordings of a video. Without it, 60 stills are compared to find an area that stays in
+  place, and the user confirms the result in `workspace/<video_id>/webcam.jpg`.
 
 ## Local planner
 

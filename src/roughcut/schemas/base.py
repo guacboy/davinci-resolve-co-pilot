@@ -2,11 +2,22 @@
 
 import os
 from pathlib import Path
-from typing import Self
+from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
 from roughcut.errors import PlanError
+
+
+def _is_inside(box: list[float]) -> list[float]:
+    left, top, right, bottom = box
+    if not (0 <= left < right <= 100 and 0 <= top < bottom <= 100):
+        raise ValueError("needs left, top, right and bottom from 0 to 100, with left before right and top before bottom")
+    return box
+
+
+# A part of the picture in percent: left, top, right and bottom edge.
+Box = Annotated[list[float], Field(min_length=4, max_length=4), AfterValidator(_is_inside)]
 
 
 class Record(BaseModel):

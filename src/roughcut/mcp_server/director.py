@@ -8,11 +8,13 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
+from pydantic import TypeAdapter, ValidationError
+
 from roughcut.config import load_config, load_project, check_folders
 from roughcut.diff.additions import report_lines
 from roughcut.errors import ConfigError, PlanError, RoughcutError
 from roughcut.intervals import Interval, overlap
-from roughcut.media.frames import COLUMNS, ROWS, Moment, Sheet, make_sheet
+from roughcut.media.frames import COLUMNS, ROWS, Moment, Sheet, make_sheet, make_still
 from roughcut.plan.blocks import Block, in_chapter, segments_version
 from roughcut.plan.layout import TOUCHING, Layout
 from roughcut.plan.patch import Footage, apply_edits, find_block, place_marker, read_edits, read_markers
@@ -21,8 +23,10 @@ from roughcut.plan.sounds import place_sfx, read_sfx
 from roughcut.plan.speech import LONGEST_PAUSE_SECONDS, BrokenSpeech, Voice, broken_speech
 from roughcut.plan.store import latest_version, save_new_version
 from roughcut.plan.validate import validate_plan
+from roughcut.plan.zooms import detail_view, place_zoom, read_zooms
 from roughcut.planners.silence_baseline import MIN_CUT_SECONDS
 from roughcut.profiler.policy import policy_path, target_path
+from roughcut.schemas.base import Box
 from roughcut.schemas.chunk_index import Chapter, ChunkIndex, RecordingIndex, Word
 from roughcut.schemas.diff_report import Change, DiffReport
 from roughcut.schemas.edit_plan import EditPlan, Planner
@@ -42,7 +46,7 @@ MOST_PARTS = 4  # sounds of one file whose length is shown
 VOICEOVER_GAP, MOST_GAPS = 5.0, 5  # seconds, and how many cut gaps are named
 HARDLY_KEPT = 0.5  # seconds of a gap that are not worth a line
 LEAST_APART = 1.0  # seconds between two frames
-DIRECTED = ("edits", "markers", "sfx", "intro", "voiceovers", "notes")  # what a patch can change in a plan
+DIRECTED = ("edits", "markers", "sfx", "zooms", "intro", "voiceovers", "notes")  # what a patch can change in a plan
 KEPT, CUT = 0.9, 0.1  # share of a block that is kept, for blocks shown as fully kept or cut
 
 
@@ -111,7 +115,7 @@ class Director:
         ]
         if any(getattr(plan, name) for name in DIRECTED):
             header.insert(1, (
-                f"{len(plan.edits)} blocks edited, {len(plan.markers)} markers, {len(plan.sfx)} sound effects, "
+                f"{len(plan.edits)} blocks edited, {len(plan.markers)} markers, {len(plan.sfx)} sound effects, {len(plan.zooms)} zooms, "
                 f"{len(plan.voiceovers)} voiceovers, {'an' if plan.intro else 'no'} intro. Notes: {' / '.join(plan.notes) or 'none'}"
             ))
         if plan.intro:
@@ -135,7 +139,7 @@ class Director:
             if block.is_gap and block.id not in edited and _overlap(block, kept) < max(HARDLY_KEPT, CUT * (block.end - block.start)):
                 hidden.append(block)
                 continue
-            added = [f"{{sfx {sound.file}}}" for sound in plan.sfx if sound.id == block.id] + _voiceovers_at(block, plan)
+            added = [f"{{sfx {sound.file}}}" for sound in plan.sfx if sound.id == block.id] + _zooms_at(block, plan) + _voiceovers_at(block, plan)
             rows.append((block.id, " ".join([_block_row(block, item, kept, block.id in marked), *added])))
         header = [
             f"{chapter.id}, plan version {version}. IDs below start with {chapter.recording}_ (write {chapter.recording}_seg_0001)",
@@ -166,6 +170,25 @@ class Director:
             f"{id}{f' to {to}' if to else ''}, {what}: {count} frames, one every {seconds / count:.1f} s, from left to right and top to bottom. "
             f"Below each: time in {recording_id} and block ID (starts with {recording_id}_)"
         ))
+
+    def _get_still(self, video: Video, id: str, seconds: float = 0.0, box: list[float] | None = None) -> Sheet:
+        index = video.load_index()
+        version, plan, footage = _current_plan(video, index)
+        try:
+            block = find_block(id, footage)
+            shown = detail_view(TypeAdapter(Box).validate_python(box)).shown if box is not None else None
+        except ValidationError as error:
+            raise PlanError(f"box: {error.errors()[0]['msg']}") from error
+        except ValueError as error:
+            raise PlanError(str(error)) from error
+        at = block.anchor + seconds
+        if not 0 <= seconds or at >= block.end:
+            raise PlanError(f"seconds goes past the end of the block, which is {block.end - block.anchor:.1f} s long")
+        path = next(item.recording.path for item in index.recordings if item.recording.id == block.recording)
+        what = "What the viewer sees with this box" if shown else "The rulers count in percent of the picture, for the box of a detail zoom"
+        is_cut = Layout(plan.keep).position(block.recording, at) is None
+        cut = f". Plan version {version} cuts this moment" if is_cut else ""
+        return make_still(path, at, f"{id} after {seconds:.1f} s, {clock(at)} in {block.recording}{cut}. {what}", shown)
 
     def _read_cut(self, video: Video, start_at: str | None = None) -> str:
         index = video.load_index()
@@ -235,7 +258,7 @@ class Director:
 
     def _patch_plan(
         self, video: Video, version: int, model: str, edits: list = (), markers: list = (), remove_markers: list[str] = (),
-        sfx: list = (), remove_sfx: list[str] = (), voiceovers: list = (), remove_voiceovers: list[str] = (),
+        sfx: list = (), remove_sfx: list[str] = (), zooms: list = (), remove_zooms: list[str] = (), voiceovers: list = (), remove_voiceovers: list[str] = (),
         intro: object = None, notes: list[str] | None = None,
     ) -> str:
         if not model.strip():
@@ -253,9 +276,10 @@ class Director:
         # Read before anything is saved, so a missing folder cannot hide a finished patch.
         library = {sound.name: sound.playable for sound in video.sound_library("sfx").sounds} if sfx or plan.sfx else {}
         wanted_sfx, sfx_problems = read_sfx(sfx, footage, library)
+        wanted_zooms, zoom_problems = read_zooms(zooms, footage)
         wanted_voiceovers, voiceover_problems = read_voiceovers(voiceovers, footage)
         new_intro, intro_problems = (plan.intro, []) if intro is None else (None, []) if intro == {} else make_intro(intro, footage)
-        problems += marker_problems + sfx_problems + voiceover_problems + intro_problems + _note_problems(notes)
+        problems += marker_problems + sfx_problems + zoom_problems + voiceover_problems + intro_problems + _note_problems(notes)
         chosen = [merged[name] for name in footage.blocks if merged.get(name)]
         current_path = latest_version(video.plans)
         draft_name = plan.draft or current_path.name
@@ -264,9 +288,11 @@ class Director:
         placed = {(marker.id, marker.kind): marker for marker in plan.markers if marker.id not in remove_markers}
         placed |= {(request.id, request.kind): request for request in wanted}
         sounds = {(sound.id, sound.file, sound.part, sound.after, sound.seconds): sound for sound in [*(old for old in plan.sfx if old.id not in remove_sfx), *wanted_sfx]}
+        zoomed = {zoom.key: zoom for zoom in [*(old for old in plan.zooms if old.id not in remove_zooms), *wanted_zooms]}
         scripts = {item.id: item for item in plan.voiceovers if item.id not in remove_voiceovers} | {item.id: item for item in wanted_voiceovers}
         for kind, names, present in (
-            ("marker", remove_markers, plan.markers), ("sound effect", remove_sfx, plan.sfx), ("voiceover", remove_voiceovers, plan.voiceovers),
+            ("marker", remove_markers, plan.markers), ("sound effect", remove_sfx, plan.sfx),
+            ("zoom", remove_zooms, plan.zooms), ("voiceover", remove_voiceovers, plan.voiceovers),
         ):
             problems += [f"{name[:40]}: has no {kind} to remove" for name in names if name not in {item.id for item in present}]
         layout = Layout(keep)
@@ -276,6 +302,7 @@ class Director:
             "planner": Planner(name=PLANNER, model=model.strip()), "keep": keep, "edits": chosen,
             "markers": [place_marker(item.id, item.kind, item.note, keep, footage, item.file) for item in placed.values()],
             "sfx": list({(sound.id, sound.file, sound.part, sound.at): sound for sound in placed_sfx}.values()),
+            "zooms": [place_zoom(zoom, layout) for zoom in sorted(zoomed.values(), key=lambda zoom: (zoom.recording, zoom.start))],
             "voiceovers": place_voiceovers(scripts.values(), layout, footage),
             "intro": plan.intro if intro_problems else new_intro,
             "style_guide_version": style_guide_version(video.config.workspace_dir),
@@ -305,7 +332,7 @@ class Director:
         index = video.load_index()
         version, plan, footage = _current_plan(video, index)
         video.load_plan(latest_version(video.plans), [item.recording for item in index.recordings])
-        answer = f"version {version} is valid: {_result(plan, video)}, {len(plan.markers)} markers, {len(plan.sfx)} sound effects"
+        answer = f"version {version} is valid: {_result(plan, video)}, {len(plan.markers)} markers, {len(plan.sfx)} sound effects, {len(plan.zooms)} zooms"
         broken = broken_speech(plan.keep, footage.blocks, video.voices(index))
         return "\n".join([answer, *(["but the user will hear these cuts:"] if broken else []), *(item.problem for item in broken[:MOST_PROBLEMS])])
 
@@ -417,6 +444,10 @@ def _moment(ranges: list[Interval], seconds: float) -> float:
 
 def _voiceovers_at(block: Block, plan: EditPlan) -> list[str]:
     return [f"{{voiceover {voiceover.place}: {voiceover.text}}}" for voiceover in plan.voiceovers if voiceover.id == block.id]
+
+
+def _zooms_at(block: Block, plan: EditPlan) -> list[str]:
+    return [f"{{{zoom.size} zoom {f'to {zoom.to}' if zoom.to else f'{zoom.end - zoom.start:.1f} s'}}}" for zoom in plan.zooms if zoom.id == block.id]
 
 
 def _is_heard(word: Word, kept: list[Interval], removed: list[Interval]) -> bool:

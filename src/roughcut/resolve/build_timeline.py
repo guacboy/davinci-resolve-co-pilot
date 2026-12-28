@@ -2,14 +2,13 @@
 
 import os
 from collections.abc import Sequence
-from datetime import datetime
 from math import ceil, floor
 from pathlib import Path
 
 from roughcut.errors import BuildError
 from roughcut.plan.sounds import SPARE_SECONDS, PlacedSound
 from roughcut.plan.spans import Pin, Span, marker_frames
-from roughcut.resolve.project import open_project, timelines
+from roughcut.resolve.project import back_up, free_name, open_project
 from roughcut.resolve.tracks import BACKUP_TRACK, EMBEDDED_TRACK_NAMES, MARKER_COLORS, added_track_names
 from roughcut.schemas.recording import Recording
 from roughcut.timebase import rate_name
@@ -24,11 +23,11 @@ def build_timeline(
     Existing timelines are never touched. A timeline that does not match the plan is removed again.
     """
     project = open_project(resolve, project_name)
-    _back_up(resolve.GetProjectManager(), project_name, backup_dir)
+    back_up(resolve.GetProjectManager(), project_name, backup_dir)
 
     pool = project.GetMediaPool()
     previous = project.GetCurrentTimeline()
-    name = _free_name(project, timeline_name)
+    name = free_name(project, timeline_name)
     timeline = pool.CreateEmptyTimeline(name)
     if not timeline:
         raise BuildError(f"Resolve did not create the timeline {name}")
@@ -54,13 +53,6 @@ def build_timeline(
         pool.DeleteTimelines([timeline])
         raise
     return name
-
-
-def _back_up(manager, project_name: str, backup_dir: Path) -> None:
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    path = backup_dir / f"{datetime.now():%Y-%m-%d %H-%M-%S}.drp"
-    if not manager.ExportProject(project_name, str(path), False) or not path.is_file():
-        raise BuildError(f"the project backup failed, so nothing was changed. A new project has to be saved in Resolve once: {path}")
 
 
 def _known_clips(pool) -> dict:
@@ -99,15 +91,6 @@ def _recording_clips(pool, known: dict, spans: list[Span]) -> dict:
 
 def _path_key(path: str | Path) -> str:
     return os.path.normcase(os.path.normpath(path)) if path else ""
-
-
-def _free_name(project, wanted: str) -> str:
-    taken = {timeline.GetName() for timeline in timelines(project)}
-    name, copy = wanted, 1
-    while name in taken:
-        copy += 1
-        name = f"{wanted} ({copy})"
-    return name
 
 
 def _set_format(timeline, recording: Recording) -> None:

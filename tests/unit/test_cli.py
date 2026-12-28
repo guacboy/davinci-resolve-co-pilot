@@ -180,7 +180,7 @@ def test_diff_uses_the_plan_in_the_timeline_name(run, resolve, workspace, capsys
         capsys.readouterr()
         assert run("diff") == 0
         assert final_and_report(workspace)[1]["plan"] == plan
-        warning = "warning: the name Final holds no plan, so the edit is compared with the newest one, edit_plan_v002.json"
+        warning = "warning: the name Final holds no plan, so the newest one is used, edit_plan_v002.json"
         assert (warning in capsys.readouterr().out) == (name == "Final")
     assert run("diff", "--plan", workspace / "plans" / "edit_plan_v001.json") == 0
     assert final_and_report(workspace)[1]["plan"] == "edit_plan_v001.json"

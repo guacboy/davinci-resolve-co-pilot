@@ -35,7 +35,7 @@ class EditRequest(Record):
 
 class MarkerRequest(Record):
     id: str = Field(description="block ID, like rec01_seg_0012")
-    kind: str = Field(description="meme, question, zoom, music, sfx (a sound the user does not own yet) or other", pattern="^(meme|question|zoom|music|sfx|other)$")
+    kind: str = Field(description="meme, question, zoom (only an idea that zooms cannot do), music, sfx (a sound the user does not own yet) or other", pattern="^(meme|question|zoom|music|sfx|other)$")
     note: str = Field(description="one line", min_length=1, max_length=200)
     file: str | None = Field(None, description="music only: exact name from get_music_library")
 

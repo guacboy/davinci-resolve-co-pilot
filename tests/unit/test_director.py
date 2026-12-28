@@ -363,7 +363,7 @@ def test_tools_of_the_server(desk):
     assert {name for name, only_reads in tools.items() if not only_reads} == {"patch_plan", "build_timeline", "sync_style_guide"}
     assert {name for name, only_reads in tools.items() if only_reads} == {
         "get_chunk_index", "get_chunk", "get_sfx_library", "get_style_policy", "get_reference_profile", "get_last_diff_report",
-        "validate_plan", "get_style_guide_version", "get_frames", "read_cut", "get_music_library",
+        "validate_plan", "get_style_guide_version", "get_frames", "get_still", "read_cut", "get_music_library",
     }
 
 
@@ -442,7 +442,7 @@ def test_sounds_and_scripts_are_saved_and_shown(desk):
     assert (plan.intro.text, plan.voiceovers[0].text, plan.voiceovers[0].at) == ("Can I win?", "We skip this.", 13.25)
     chunk = desk.ask("get_chunk", chapter_id="ch01")
     assert "{sfx boom.wav}" in chunk and "{voiceover over: We skip this.}" in chunk
-    assert "1 sound effects, 1 voiceovers, an intro" in desk.ask("get_chunk_index")
+    assert "1 sound effects, 0 zooms, 1 voiceovers, an intro" in desk.ask("get_chunk_index")
 
 
 def test_only_the_wrong_sounds_and_scripts_are_named(desk):
