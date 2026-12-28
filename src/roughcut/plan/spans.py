@@ -51,6 +51,10 @@ def plan_pins(plan: EditPlan) -> list[Pin]:
         for item in plan.zooms
     ]
     pins += [
+        Pin(item.key, "music", f"{item.file} at {item.level:g} dB, up to {item.to}{f': {item.note}' if item.note else ''}", item.recording, item.at)
+        for item in plan.music
+    ]
+    pins += [
         Pin(item.id, "voiceover", f"{item.purpose}, about {item.seconds:.0f} s: {item.text}", item.recording, item.at)
         for item in plan.voiceovers
     ]

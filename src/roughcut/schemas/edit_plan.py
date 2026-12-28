@@ -9,6 +9,7 @@ from roughcut.schemas.recording import Recording
 
 BLOCK_ID = r"^rec\d{2,}_(seg_\d{4,}|gap_\d{4,}(_\d+)?)$"
 REASON = r"^[a-z_]{1,24}$"
+QUIETEST_MUSIC, USUAL_MUSIC, LOUDEST_MUSIC = -30.0, -25.0, -20.0  # dB, from the style guide
 SCRIPT_TO_WRITE = "(write a script here)"  # a voiceover whose planner only knew the place
 
 
@@ -44,7 +45,7 @@ class Marker(Record):
     id: str = Field(pattern=BLOCK_ID)
     kind: Literal["meme", "question", "zoom", "music", "sfx", "other"]
     note: str = Field(min_length=1, max_length=200)
-    file: str | None = None  # music: name in the music library
+    file: str | None = None  # music: name in the music library, only in plans from before music was placed
     recording: str
     at: float  # source seconds
 
@@ -67,6 +68,30 @@ class Zoom(Record):
     def key(self) -> str:
         """Names its marker on the timeline."""
         return f"{self.id}@{self.start:.3f}"
+
+
+class Music(Record):
+    """A piece from the music library under a part of the footage. It is carried out after the user has adjusted the cut."""
+
+    id: str = Field(pattern=BLOCK_ID)
+    to: str = Field(pattern=BLOCK_ID)
+    file: str  # name in the music library
+    after: str | None = None  # words of the first sentence it follows
+    seconds: float = Field(0.0, ge=0)
+    until: str | None = None  # words of the last sentence after which it stops
+    file_start: float | None = Field(None, ge=0)  # None: from the beginning, or where the same file stopped before
+    level: float = Field(USUAL_MUSIC, ge=QUIETEST_MUSIC, le=LOUDEST_MUSIC)
+    stop: Literal["fade", "cut"] = "fade"
+    note: str = Field("", max_length=200)
+    recording: str
+    start: float  # source seconds
+    end: float
+    at: float  # the first kept moment
+
+    @property
+    def key(self) -> str:
+        """Names its marker on the timeline."""
+        return f"music:{self.id}@{self.start:.3f}"
 
 
 class Sfx(Record):
@@ -120,6 +145,7 @@ class EditPlan(StoredRecord):
     markers: list[Marker] = []
     sfx: list[Sfx] = []
     zooms: list[Zoom] = []
+    music: list[Music] = []
     intro: Intro | None = None
     voiceovers: list[Voiceover] = []
     notes: list[str] = []

@@ -8,10 +8,9 @@ from pathlib import Path
 from pydantic import Field
 
 from roughcut.intervals import Interval
-from roughcut.plan.blocks import Block
 from roughcut.plan.layout import Layout
 from roughcut.plan.patch import (
-    LONGEST_FILE_NAME, LONGEST_NAME, Footage, find_block, find_words, first_moment, missing_file, read_entries,
+    LONGEST_FILE_NAME, Footage, find_block, first_moment, missing_file, read_entries, wanted_moment,
 )
 from roughcut.plan.spans import Span, timeline_frames, timeline_length
 from roughcut.schemas.base import Record
@@ -49,7 +48,7 @@ def read_sfx(entries: list, footage: Footage, library: Mapping[str, Sequence[Int
             raise ValueError(missing_file(request.file, library))
         if request.part > len(library[request.file]):
             raise ValueError(f"part: {request.file[:LONGEST_FILE_NAME]} holds only {len(library[request.file])}")
-        if _wanted_moment(block, request) > block.end:
+        if wanted_moment(block, request) > block.end:
             raise ValueError(f"seconds goes past the end of the block, which is {block.end - block.anchor:.1f} s long")
         return request
 
@@ -62,19 +61,9 @@ def place_sfx(wanted: SfxRequest | Sfx, layout: Layout, footage: Footage) -> Sfx
     if wanted.after is None and not wanted.seconds:
         at = first_moment(block, layout)
     else:
-        at = layout.moment(block.recording, _wanted_moment(block, wanted))
+        at = layout.moment(block.recording, wanted_moment(block, wanted))
     values = wanted.model_dump(include=set(SfxRequest.model_fields))
     return Sfx(**values, recording=block.recording, at=round(at, 6))
-
-
-def _wanted_moment(block: Block, wanted: SfxRequest | Sfx) -> float:
-    if wanted.after is None:
-        return block.anchor + wanted.seconds
-    if block.is_gap:
-        raise ValueError(f"{block.id[:LONGEST_NAME]} has no words, use seconds instead of after")
-    _, last = find_words(wanted.after, [word.text for word in block.words])
-    # A recognized word can end a little after its recording does.
-    return min(block.words[last].end, block.end) + wanted.seconds
 
 
 def place_sounds(sfx: Sequence[Sfx], spans: list[Span], library: Mapping[str, Sequence[Interval]], folder: Path) -> list[PlacedSound]:

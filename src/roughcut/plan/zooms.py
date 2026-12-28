@@ -7,7 +7,6 @@ from fractions import Fraction
 from pydantic import Field
 
 from roughcut.intervals import subtract
-from roughcut.plan.layout import Layout
 from roughcut.plan.patch import Footage, find_block, find_words, read_entries
 from roughcut.schemas.base import Box, Record
 from roughcut.schemas.edit_plan import Zoom
@@ -47,12 +46,6 @@ class View:
 
 def read_zooms(entries: list, footage: Footage) -> tuple[list[Zoom], list[str]]:
     return read_entries(entries, "zooms", lambda entry: _zoom(ZoomRequest.model_validate(entry), footage))
-
-
-def place_zoom(zoom: Zoom, layout: Layout) -> Zoom:
-    """Put its marker on the first kept moment. The validator reports it when there is none."""
-    at = layout.first_moment(zoom.recording, zoom.start, zoom.end)
-    return zoom.model_copy(update={"at": zoom.start if at is None else round(at, 6)})
 
 
 def _zoom(request: ZoomRequest, footage: Footage) -> Zoom:

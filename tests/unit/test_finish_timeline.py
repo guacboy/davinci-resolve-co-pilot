@@ -1,22 +1,27 @@
-"""roughcut finish on a fake Resolve: a copy with zooms, and the user's own timeline as it was."""
+"""roughcut finish on a fake Resolve: a copy with zooms and music, and the user's own timeline as it was."""
 
 import random
 from copy import copy
+from pathlib import Path
 
 import pytest
 from fakes import FakeClip, FakeItem, FakeResolve, FakeTimeline
 from test_director import LINES, Desk
+from test_library import write_beeps
+from test_music import play
 
 from roughcut import cli
 from roughcut.config import load_project
 from roughcut.diff.final_cut import make_final_cut
 from roughcut.errors import BuildError, ConfigError, PlanError
+from roughcut.plan.music import Tune
 from roughcut.plan.zooms import View
 from roughcut.resolve.finish_timeline import edited_timeline, finish_timeline
 from roughcut.resolve.read_timeline import read_pieces
 from roughcut.schemas.edit_plan import Zoom
 
 ORIGIN = 216000
+TUNES = {name: Tune(Path(f"C:/Lib/Music/{name}.mp3"), 0.0, 100.0, -10.0) for name in ("a", "b")}
 PLAIN = {
     "ZoomX": 1.0, "ZoomY": 1.0, "Pan": 0.0, "Tilt": 0.0, "CropLeft": 0.0, "CropRight": 0.0, "CropTop": 0.0, "CropBottom": 0.0,
     "RotationAngle": 0.0, "Pitch": 0.0, "Yaw": 0.0, "FlipX": False, "FlipY": False, "Opacity": 100.0, "CompositeMode": 0,
@@ -25,11 +30,11 @@ CORNER = View(2.0, (1.0, 1.0))
 
 
 class Item(FakeItem):
-    """An item with a picture that can be moved and colored."""
+    """An item with a picture that can be moved and colored, or with a sound that can fade."""
 
     def __init__(self, *place, fusion: int = 0, color: str = "user", **what):
         self.properties = PLAIN | what.pop("properties", {})
-        self.fusion, self.color = fusion, color
+        self.fusion, self.color, self.fades = fusion, color, None
         super().__init__(*place, **what)
 
     def GetProperties(self):
@@ -41,6 +46,14 @@ class Item(FakeItem):
 
     def GetFusionCompCount(self):
         return self.fusion
+
+    def SetClipEnabled(self, enabled):
+        self.enabled = enabled
+        return True
+
+    def SetFades(self, fades):
+        self.fades = fades["FadeIn"], fades["FadeOut"]
+        return True
 
     def CopyGrades(self, items):
         for item in items:
@@ -54,14 +67,16 @@ class Timeline(FakeTimeline):
         self.resolve = resolve
         self.settings |= {"timelineResolutionWidth": size[0], "timelineResolutionHeight": size[1]}
         self.names, self.locked, self.off, self.marks = ["Video 1"], set(), set(), {}
+        self.audio = [{"name": "Backup mix", "locked": False, "enabled": True}]
 
     def DuplicateTimeline(self, name):
         twin = Timeline(self.resolve, name)
         twin.settings = dict(self.settings)
         twin.tracks = {kind: {number: [copy(item) for item in items] for number, items in tracks.items()} for kind, tracks in self.tracks.items()}
-        for item in (item for items in twin.tracks["video"].values() for item in items):
+        for item in (item for tracks in twin.tracks.values() for items in tracks.values() for item in items):
             item.properties = dict(item.properties)
         twin.names, twin.locked, twin.off, twin.marks = list(self.names), set(self.locked), set(self.off), dict(self.marks)
+        twin.audio = [dict(track) for track in self.audio]
         self.resolve.timelines.append(twin)
         return twin
 
@@ -73,28 +88,40 @@ class Timeline(FakeTimeline):
         return True
 
     def AddTrack(self, kind, _layout=None):
-        self.names.append(f"Video {len(self.names) + 1}")
+        if kind == "audio":
+            self.audio.append({"name": f"Audio {len(self.audio) + 1}", "locked": False, "enabled": True})
+        else:
+            self.names.append(f"Video {len(self.names) + 1}")
         return super().AddTrack(kind, _layout)
 
-    def GetTrackName(self, _kind, number):
-        return self.names[number - 1]
+    def GetTrackName(self, kind, number):
+        return self.audio[number - 1]["name"] if kind == "audio" else self.names[number - 1]
 
-    def SetTrackName(self, _kind, number, name):
-        self.names[number - 1] = name
+    def SetTrackName(self, kind, number, name):
+        if kind == "audio":
+            self.audio[number - 1]["name"] = name
+        else:
+            self.names[number - 1] = name
         return True
 
     def GetIsTrackEnabled(self, kind, number):
-        return kind == "audio" or number not in self.off
+        return self.audio[number - 1]["enabled"] if kind == "audio" else number not in self.off
 
-    def SetTrackEnable(self, _kind, number, enabled):
-        (self.off.discard if enabled else self.off.add)(number)
+    def SetTrackEnable(self, kind, number, enabled):
+        if kind == "audio":
+            self.audio[number - 1]["enabled"] = enabled
+        else:
+            (self.off.discard if enabled else self.off.add)(number)
         return True
 
-    def GetIsTrackLocked(self, _kind, number):
-        return number in self.locked
+    def GetIsTrackLocked(self, kind, number):
+        return self.audio[number - 1]["locked"] if kind == "audio" else number in self.locked
 
-    def SetTrackLock(self, _kind, number, locked):
-        (self.locked.add if locked else self.locked.discard)(number)
+    def SetTrackLock(self, kind, number, locked):
+        if kind == "audio":
+            self.audio[number - 1]["locked"] = locked
+        else:
+            (self.locked.add if locked else self.locked.discard)(number)
         return True
 
     def MoveItems(self, items, target, _linked):
@@ -107,15 +134,28 @@ class Timeline(FakeTimeline):
 
     def state(self) -> tuple:
         video = [[(item.start, item.end, item.source_start, item.properties, item.color) for item in items] for items in self.tracks["video"].values()]
-        return self.name, video, list(self.names), set(self.locked), set(self.off), dict(self.marks)
+        audio = [[(item.start, item.end, item.properties, item.fades, item.enabled) for item in items] for items in self.tracks["audio"].values()]
+        return self.name, video, list(self.names), set(self.locked), set(self.off), dict(self.marks), audio, [dict(track) for track in self.audio]
 
 
 class Resolve(FakeResolve):
-    """Places zooms on the track that was asked for."""
+    """Places zooms and music on the track that was asked for."""
 
     placed = staticmethod(lambda item: item)  # a test can damage the result here
 
+    def _append_sound(self, timeline, span):
+        if timeline.GetIsTrackLocked("audio", span["trackIndex"]):
+            raise AssertionError("the track is locked")
+        sound, track = super()._append_sound(timeline, span), timeline.tracks["audio"][span["trackIndex"]]
+        track[-1] = made = self.placed(Item(
+            sound.start, sound.end, span["startFrame"], span["endFrame"], clip=sound.clip, kind="audio", properties={"AudioVolume": 0.0},
+        ))
+        track.sort(key=lambda item: item.start)
+        return made
+
     def AppendToTimeline(self, spans):
+        if spans[0]["mediaType"] == 2:
+            return super().AppendToTimeline(spans)
         made = []
         for span in spans:
             length = round((span["endFrame"] - span["startFrame"]) * 60 / float(span["mediaPoolItem"].GetClipProperty("FPS")))
@@ -162,8 +202,8 @@ def edit(resolve, recording):
 
 @pytest.fixture
 def finish(resolve, recording, tmp_path):
-    def run(timeline, *zooms, view=CORNER):
-        return finish_timeline(resolve, "My Video", timeline, [(item, view) for item in zooms], [recording], tmp_path / "backups")
+    def run(timeline, *zooms, view=CORNER, music=(), tunes=TUNES):
+        return finish_timeline(resolve, "My Video", timeline, [(item, view) for item in zooms], [recording], tmp_path / "backups", music, tunes)
 
     return run
 
@@ -427,7 +467,7 @@ def test_command_with_an_old_plan(desk, resolve):
     desk.patch(1, markers=[{"id": "rec01_seg_0001", "kind": "zoom", "note": "his face"}])
     timeline = open_edit(resolve, desk, 2, (0, 900, 0, {}))
     timeline.marks = {60: "rec01_seg_0001"}
-    with pytest.raises(PlanError, match="no zooms with exact instructions"):
+    with pytest.raises(PlanError, match="no zooms or music with exact instructions"):
         cli.finish(desk.video)
     assert (resolve.timelines, resolve.log) == ([timeline], [])
 
@@ -464,3 +504,175 @@ def test_command_with_a_webcam_that_is_already_large(desk, resolve, capsys):
     assert "the webcam already has that size" in capsys.readouterr().out
     assert (resolve.timelines, resolve.current) == ([timeline], timeline)
     assert load_project(desk.project).webcam == [0, 0, 60, 60]
+
+
+def with_music_track(timeline, *items: tuple[int, int], **settings) -> Timeline:
+    """The tracks of a rough cut, with what the user has put on the music track."""
+    for name in ("Mic", "Game", "SFX", "Music"):
+        timeline.AddTrack("audio", "stereo")
+        timeline.SetTrackName("audio", timeline.GetTrackCount("audio"), name)
+    timeline.audio[-1] |= settings
+    clip = FakeClip("C:/Lib/Music/own.mp3", "60")
+    timeline.tracks["audio"][5] = [Item(ORIGIN + start, ORIGIN + end, 0, end - start, clip=clip, kind="audio") for start, end in items]
+    return timeline
+
+
+def heard(timeline, track: int = 5) -> list[tuple]:
+    """Start, end, first source frame, gain and fades."""
+    return [
+        (item.start - ORIGIN, item.end - ORIGIN, item.source_start, item.properties.get("AudioVolume"), item.fades)
+        for item in timeline.tracks["audio"][track]
+    ]
+
+
+LONG = [(0, 6000, 0)]
+
+
+def test_copy_gets_the_music_and_the_original_stays(resolve, edit, finish):
+    wanted = [play("a", 10, 30), play("b", 30, 60, level=-20.0, stop="cut")]
+    original = with_music_track(edit(LONG, zooms=[zoom(1, 1, 3), *wanted]), (4000, 4200), locked=True)
+    before = original.state()
+    result = finish(original, zoom(1, 1, 3), music=wanted)
+    made = resolve.current
+    assert (result.timeline, result.zooms, result.music, result.skipped, result.partial) == ("cut v001 finished", 1, 2, [], [])
+    assert original.state() == before
+    assert heard(made) == [(600, 1800, 0, -15.0, (30, 60)), (1800, 3600, 0, -10.0, (30, 3)), (4000, 4200, 0, None, None)]
+    assert made.audio[4] == {"name": "Music", "locked": True, "enabled": True}
+    assert (made.marks, made.names) == ({}, ["Video 1", "Zooms"])
+
+
+def test_music_without_a_track_for_it(resolve, edit, finish):
+    result = finish(edit(LONG), music=[play("a", 10, 30)])
+    made = resolve.current
+    assert (result.zooms, result.music, made.names) == (0, 1, ["Video 1"])
+    assert ([track["name"] for track in made.audio], len(heard(made, 2))) == (["Backup mix", "Music"], 1)
+
+
+def test_nothing_to_place_leaves_no_copy(resolve, edit, finish):
+    original = with_music_track(edit(LONG), (0, 6000))
+    result = finish(original, music=[play("a", 10, 30), play("gone", 40, 60)])
+    assert (result.timeline, result.music, len(result.skipped)) == (None, 0, 2)
+    assert (resolve.timelines, resolve.current) == ([original], original)
+
+
+@pytest.mark.parametrize(("pieces", "placed"), [
+    pytest.param([(0, 3000, 0, {"speed": 200.0})], [(300, 900)], id="twice as fast"),
+    pytest.param([(0, 6000, 0, {"speed": 50.0})], [(1200, 3600)], id="half as fast"),
+    pytest.param([(0, 6000, 0, {"speed": -100.0})], [], id="reversed"),
+    pytest.param([(0, 6000, 0, {"kind": "video", "enabled": False})], [], id="disabled"),
+])
+def test_music_under_footage_with_another_speed(resolve, edit, finish, pieces, placed):
+    finish(with_music_track(edit(pieces)), music=[play("a", 10, 30)])
+    assert [part[:2] for part in heard(resolve.current)] == placed
+
+
+def test_music_plays_under_covered_footage_and_under_sound_alone(resolve, edit, finish, recording):
+    """A meme covers the first part, and of the second only the sound is left."""
+    original = with_music_track(edit([(0, 1200, 0)], [(600, 1200, 0, {"clip": FakeClip("C:/meme.mp4", "60")})]))
+    original.tracks["audio"][2] = [Item(ORIGIN + 1200, ORIGIN + 1800, 1200, 1800, clip=FakeClip(str(recording.path), "60"), kind="audio")]
+    finish(original, music=[play("a", 10, 30)])
+    assert [part[:2] for part in heard(resolve.current)] == [(600, 1800)]
+
+
+@pytest.mark.parametrize("rate", ["60", "24", "30", "59.94"])
+def test_joined_pieces_have_no_hole_at_any_project_rate(resolve, edit, finish, rate):
+    """Sounds count frames at the rate of the project. A hole of one frame can be heard as a click."""
+    resolve.fps = {"a.mp3": rate}
+    finish(with_music_track(edit(LONG)), music=[play("a", 10, 30.05), play("a", 30.05, 50.05), play("a", 50.05, 60)])
+    placed = heard(resolve.current)
+    assert (placed[0][0], placed[-1][1]) == (600, pytest.approx(3600, abs=3))
+    for before, after in zip(placed, placed[1:]):
+        assert before[1] == after[0]
+
+
+def test_three_joined_pieces_are_one_clip_with_three_markers(resolve, edit, finish):
+    """The last one stops abruptly. The next piece of the same file has another level, so it is a clip of its own."""
+    wanted = [play("a", 10, 20), play("a", 20, 30), play("a", 30, 40, stop="cut"), play("a", 40, 50, level=-20.0)]
+    result = finish(with_music_track(edit(LONG, zooms=wanted)), music=wanted)
+    assert heard(resolve.current) == [(600, 2400, 0, -15.0, (30, 3)), (2400, 3000, 1800, -10.0, (30, 60))]
+    assert (result.music, resolve.current.marks) == (4, {})
+
+
+@pytest.mark.parametrize("own", [[], [(4000, 4200), (4500, 4600)]])
+def test_music_track_that_was_turned_off(resolve, edit, finish, own):
+    """The new music can be heard, and what the user has silenced stays silent."""
+    original = with_music_track(edit(LONG), *own, enabled=False, locked=True)
+    before = original.state()
+    finish(original, music=[play("a", 10, 30)])
+    made = resolve.current
+    assert made.audio[4] == {"name": "Music", "locked": True, "enabled": True}
+    assert [item.enabled for item in made.tracks["audio"][5]] == [True, *(False for _ in own)]
+    assert original.state() == before
+
+
+def test_own_clips_that_cannot_be_turned_off(resolve, edit, finish):
+    original = with_music_track(edit(LONG), (4000, 4200), enabled=False)
+    original.tracks["audio"][5][0].SetClipEnabled = lambda enabled: False
+    with pytest.raises(BuildError, match="your own clips"):
+        finish(original, music=[play("a", 10, 30)])
+    assert (resolve.timelines, resolve.current) == ([original], original)
+
+
+def test_second_track_named_music_is_left_alone(resolve, edit, finish):
+    original = with_music_track(edit(LONG))
+    original.AddTrack("audio", "stereo")
+    original.SetTrackName("audio", 6, "Music")
+    finish(original, music=[play("a", 10, 30)])
+    assert (len(heard(resolve.current)), heard(resolve.current, 6)) == (1, [])
+
+
+def test_music_under_footage_in_a_compound_clip(resolve, edit, finish, recording):
+    """The compound clip shows the recording from 5 s on."""
+    inside = Timeline(resolve, "inside")
+    inside.tracks["video"][1] = [Item(ORIGIN, ORIGIN + 6000, 300, 6300, clip=FakeClip(str(recording.path), "60"))]
+    original = with_music_track(edit([]))
+    original.tracks["video"][1] = [Item(ORIGIN, ORIGIN + 6000, 0, 6000, clip=FakeClip("", "60"), compound=inside)]
+    finish(original, music=[play("a", 10, 30)])
+    assert [part[:2] for part in heard(resolve.current)] == [(300, 1500)]
+
+
+def ignored_volume(resolve):
+    def freeze(item):
+        item.SetProperties = lambda values: False
+        return item
+
+    resolve.placed = freeze
+
+
+def refused_fades(resolve):
+    def refuse(item):
+        item.SetFades = lambda fades: False
+        return item
+
+    resolve.placed = refuse
+
+
+@pytest.mark.parametrize("damage", [broken_append, shifted_result, ignored_volume, refused_fades])
+def test_failure_while_placing_music_removes_the_copy(resolve, edit, finish, damage):
+    original = with_music_track(edit(LONG), (4000, 4200), locked=True)
+    before = original.state()
+    damage(resolve)
+    with pytest.raises(BuildError):
+        finish(original, music=[play("a", 10, 30)])
+    assert (resolve.timelines, resolve.current, original.state()) == ([original], original, before)
+
+
+def test_command_with_music_only(desk, resolve, capsys):
+    """No webcam is needed. A quiet file is raised, a deleted one is named and keeps its marker."""
+    folder = desk.folder / "lib" / "music"
+    folder.mkdir(parents=True)
+    for name in ("calm.wav", "gone.wav", "turned down.wav"):
+        write_beeps(folder / name, (20, 0.05))
+    desk.patch(1, music=[
+        {"id": f"rec01_seg_000{number}", "to": "rec01_seg_0003", "file": file, "seconds": later}
+        for number, file, later in ((1, "calm.wav", 0), (2, "gone.wav", 0), (2, "turned down.wav", 5))
+    ])
+    (folder / "gone.wav").unlink()
+    timeline = with_music_track(open_edit(resolve, desk, 2, (0, 5400, 0, {})))
+    timeline.marks = {number: item.key for number, item in enumerate(desk.plan(2).music[:2])}
+    cli.finish(desk.video)
+    said = capsys.readouterr().out
+    assert "1 pieces of music are left out, because their markers are gone" in said and "0 zooms and 1 pieces of music" in said
+    assert "gone.wav on rec01_seg_0002" in said.partition("markers are still there")[2]
+    assert list(resolve.current.marks.values()) == [desk.plan(2).music[1].key]
+    assert heard(resolve.current)[0][3] == pytest.approx(1.0, abs=0.3)

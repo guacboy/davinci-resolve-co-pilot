@@ -47,6 +47,7 @@ def validate_plan(plan: EditPlan, recordings: list[Recording], library: Collecti
         spans = plan_spans(plan, recordings)
         problems = [f"{marker.id}: has a {marker.kind} marker, but is cut" for marker in plan.markers if not marker_span(marker, spans)]
         problems += [f"{zoom.id}: the footage of its {zoom.size} zoom is cut" for zoom in plan.zooms if not marker_span(zoom, spans)]
+        problems += [f"{item.id}: the footage for {item.file} is cut" for item in plan.music if not marker_span(item, spans)]
         for sound in plan.sfx:
             if sound.file not in library:
                 problems.append(f"{sound.id}: {missing_file(sound.file, library)}")

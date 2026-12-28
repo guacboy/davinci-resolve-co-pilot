@@ -1,18 +1,20 @@
-"""Carry out the director's zooms on a copy of the timeline the user has adjusted. The user's own timeline is never changed."""
+"""Carry out the director's zooms and music on a copy of the timeline the user has adjusted. The user's own timeline is never changed."""
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 
 from roughcut.diff.classify import path_key
 from roughcut.errors import BuildError
 from roughcut.intervals import subtract
+from roughcut.plan.music import PlacedMusic, Tune, place_tunes
 from roughcut.plan.zooms import SHORTEST_SECONDS, Shown, View, ZoomedPart, zoomed_parts
 from roughcut.resolve.project import back_up, free_name, open_project
 from roughcut.resolve.read_timeline import Piece, read_pieces
-from roughcut.resolve.tracks import ZOOM_TRACK
-from roughcut.schemas.edit_plan import Zoom
+from roughcut.resolve.sounds import add_sounds, known_clips
+from roughcut.resolve.tracks import MUSIC_TRACK, ZOOM_TRACK
+from roughcut.schemas.edit_plan import Music, Zoom
 from roughcut.schemas.recording import Recording
 
 # Properties of a clip that show the user has already framed it.
@@ -28,8 +30,9 @@ CLOSE = 0.01  # difference that rounding in Resolve can cause
 class Finished:
     timeline: str | None  # None when there was nothing to add, so no copy was kept
     zooms: int
-    skipped: list[tuple[Zoom, str]]  # with the reason. Their markers stay.
-    partial: list[tuple[Zoom, str]]  # carried out, but not everywhere
+    skipped: list[tuple[Zoom | Music, str]]  # with the reason. Their markers stay.
+    partial: list[tuple[Zoom | Music, str]]  # carried out, but not everywhere
+    music: int = 0
 
 
 def edited_timeline(resolve, project_name: str):
@@ -49,8 +52,12 @@ def marker_keys(timeline) -> set[str]:
 
 def finish_timeline(
     resolve, project_name: str, original, zooms: Sequence[tuple[Zoom, View]], recordings: list[Recording], backup_dir: Path,
+    music: Sequence[Music] = (), tunes: Mapping[str, Tune] | None = None,
 ) -> Finished:
-    """Back up the project, copy the timeline and add the zooms to the copy. If anything fails, the copy is removed again."""
+    """Back up the project, copy the timeline and add the zooms and the music to the copy. If anything fails, the copy is removed again.
+
+    The tunes are the measured music files by name.
+    """
     project = open_project(resolve, project_name)
     settings = original.GetSettings()
     size = int(settings["timelineResolutionWidth"]), int(settings["timelineResolutionHeight"])
@@ -68,19 +75,26 @@ def finish_timeline(
             raise BuildError(f"Resolve did not open the timeline {name}")
         finished = read_pieces(timeline)
         parts, skipped, partial = _plan_parts([zoom for zoom, _ in zooms], finished.pieces, finished.frame_rate, recordings)
-        if not parts:
+        placed: list[PlacedMusic] = []
+        if music:
+            taken = [(item.GetStart() - timeline.GetStartFrame(), item.GetEnd() - timeline.GetStartFrame()) for item in _music_items(timeline)]
+            placed, silent, shortened = place_tunes(music, _all_footage(finished.pieces, finished.frame_rate, recordings), finished.frame_rate, tunes or {}, taken)
+            skipped, partial = skipped + silent, partial + shortened
+        if not parts and not placed:
             project.SetCurrentTimeline(original)
             project.GetMediaPool().DeleteTimelines([timeline])
-        else:
+        if parts:
             _add_zooms(project.GetMediaPool(), timeline, parts, finished.pieces, {zoom.key: view for zoom, view in zooms}, size)
-        for key in {part.zoom.key for part in parts}:
+        if placed:
+            _add_music(project.GetMediaPool(), timeline, placed)
+        for key in {part.zoom.key for part in parts} | {part.music.key for part in placed}:
             # What is left are the notes that nobody has carried out yet.
             timeline.DeleteMarkerByCustomData(key)
     except BaseException:
         project.SetCurrentTimeline(original)
         project.GetMediaPool().DeleteTimelines([timeline])
         raise
-    return Finished(name if parts else None, len({part.zoom.key for part in parts}), skipped, partial)
+    return Finished(name if parts or placed else None, len({part.zoom.key for part in parts}), skipped, partial, len(placed))
 
 
 def _plan_parts(
@@ -138,7 +152,11 @@ def _why_refused(
 
 def _source(piece: Piece, known: dict[str, Recording]) -> str | None:
     """The recording a piece shows."""
-    recording = known.get(path_key(piece.path)) if piece.media == "video" and piece.path else None
+    return _recording(piece, known) if piece.media == "video" else None
+
+
+def _recording(piece: Piece, known: dict[str, Recording]) -> str | None:
+    recording = known.get(path_key(piece.path)) if piece.path else None
     return recording.id if recording else None
 
 
@@ -169,11 +187,21 @@ def _visible_footage(zooms: list[Zoom], pieces: list[Piece], rate: Fraction, kno
     for number, (piece, source) in enumerate(zip(pieces, sources)):
         if not source or piece.speed <= 0:
             continue
-        step = piece.frame_rate / rate * Fraction(round(piece.speed * 1000), 100_000)
-        first = piece.source_start + piece.rounding[0]
         for start, end in subtract([(piece.start, piece.end)], [(other.start, other.end) for other in covers if other.track > piece.track]):
-            found.append(Shown(source, start, end, first + (start - piece.start) * step, step, piece.frame_rate, number))
+            found.append(_part(piece, number, source, rate, start, end))
     return sorted(found, key=lambda shown: shown.start)
+
+
+def _all_footage(pieces: list[Piece], rate: Fraction, recordings: list[Recording]) -> list[Shown]:
+    """The recordings as they are seen or heard. Music also goes on while another clip covers them."""
+    known = {path_key(recording.path): recording for recording in recordings}
+    sources = [_recording(piece, known) for piece in pieces]
+    return [_part(piece, number, source, rate, piece.start, piece.end) for number, (piece, source) in enumerate(zip(pieces, sources)) if source and piece.speed > 0]
+
+
+def _part(piece: Piece, number: int, source: str, rate: Fraction, start: Fraction, end: Fraction) -> Shown:
+    step = piece.frame_rate / rate * Fraction(round(piece.speed * 1000), 100_000)
+    return Shown(source, start, end, piece.source_start + piece.rounding[0] + (start - piece.start) * step, step, piece.frame_rate, number)
 
 
 def _problem(piece: Piece) -> str | None:
@@ -221,6 +249,56 @@ def _add_zooms(pool, timeline, parts: list[ZoomedPart], pieces: list[Piece], vie
             raise BuildError(f"Resolve did not copy the colors to the zoom on {at}")
 
 
+def _music_track(timeline) -> int | None:
+    names = _track_names(timeline, "audio")
+    return names.index(MUSIC_TRACK) + 1 if MUSIC_TRACK in names else None
+
+
+def _music_items(timeline) -> list:
+    """What the user has already put on the music track."""
+    track = _music_track(timeline)
+    return (timeline.GetItemListInTrack("audio", track) or []) if track else []
+
+
+def _add_music(pool, timeline, placed: list[PlacedMusic]) -> None:
+    track = _music_track(timeline)
+    if not track:
+        if not timeline.AddTrack("audio", "stereo"):
+            raise BuildError("Resolve did not add a track for the music")
+        track = timeline.GetTrackCount("audio")
+        timeline.SetTrackName("audio", track, MUSIC_TRACK)
+    is_locked = timeline.GetIsTrackLocked("audio", track)
+    timeline.SetTrackLock("audio", track, False)
+    if not timeline.GetIsTrackEnabled("audio", track):
+        # What the user has silenced with the track stays silent.
+        for item in timeline.GetItemListInTrack("audio", track) or []:
+            if not item.SetClipEnabled(False):
+                raise BuildError("Resolve did not turn off your own clips on the music track")
+        timeline.SetTrackEnable("audio", track, True)
+    clips = _joined(placed)
+    items = add_sounds(pool, known_clips(pool), timeline, [part.sound for part in clips], track, "pieces of music")
+    for item, part in zip(items, clips):
+        if abs(item.GetDuration() - part.sound.length) > 2:
+            raise BuildError(f"{part.music.file} does not have the length it should have")
+        item.SetProperties({"AudioVolume": part.gain})
+        if abs((item.GetProperties() or {}).get("AudioVolume", 0.0) - part.gain) > CLOSE:
+            raise BuildError(f"Resolve did not set the volume of {part.music.file}")
+        if not item.SetFades({"FadeIn": part.fade_in, "FadeOut": part.fade_out}):
+            raise BuildError(f"Resolve did not fade {part.music.file}")
+    timeline.SetTrackLock("audio", track, is_locked)
+
+
+def _joined(placed: list[PlacedMusic]) -> list[PlacedMusic]:
+    """Pieces that go on without a fade become one clip. Two clips can have a hole of a frame between them."""
+    clips: list[PlacedMusic] = []
+    for part in placed:
+        if clips and not clips[-1].fade_out and not part.fade_in:
+            before = clips.pop()
+            part = replace(before, sound=replace(before.sound, length=before.sound.length + part.sound.length), fade_out=part.fade_out)
+        clips.append(part)
+    return clips
+
+
 def _free_track(timeline, wanted: int) -> int:
     """An empty video track above the footage. Everything above it moves up, so pictures and titles stay in front of the zooms."""
     count = timeline.GetTrackCount("video")
@@ -245,5 +323,5 @@ def _free_track(timeline, wanted: int) -> int:
     return wanted
 
 
-def _track_names(timeline) -> list[str]:
-    return [timeline.GetTrackName("video", track) for track in range(1, timeline.GetTrackCount("video") + 1)]
+def _track_names(timeline, media: str = "video") -> list[str]:
+    return [timeline.GetTrackName(media, track) for track in range(1, timeline.GetTrackCount(media) + 1)]

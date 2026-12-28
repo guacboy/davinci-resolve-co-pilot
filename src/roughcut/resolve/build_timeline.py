@@ -1,14 +1,13 @@
 """Create a rough-cut timeline in the open Resolve project."""
 
-import os
 from collections.abc import Sequence
-from math import ceil, floor
 from pathlib import Path
 
 from roughcut.errors import BuildError
-from roughcut.plan.sounds import SPARE_SECONDS, PlacedSound
+from roughcut.plan.sounds import PlacedSound
 from roughcut.plan.spans import Pin, Span, marker_frames
 from roughcut.resolve.project import back_up, free_name, open_project
+from roughcut.resolve.sounds import add_sounds, known_clips, pool_clip
 from roughcut.resolve.tracks import BACKUP_TRACK, EMBEDDED_TRACK_NAMES, MARKER_COLORS, added_track_names
 from roughcut.schemas.recording import Recording
 from roughcut.timebase import rate_name
@@ -35,7 +34,7 @@ def build_timeline(
         project.SetCurrentTimeline(timeline)
         # The format comes first, so a refused frame rate leaves the media pool as it was.
         _set_format(timeline, spans[0].recording)
-        known = _known_clips(pool)
+        known = known_clips(pool)
         clips = _recording_clips(pool, known, spans)
         items = [
             {"mediaPoolItem": clips[span.recording.id], "startFrame": span.start_frame, "endFrame": span.end_frame}
@@ -45,7 +44,7 @@ def build_timeline(
             raise BuildError("Resolve refused the cuts and placed nothing")
         _check_result(timeline, spans)
         _label_tracks(timeline, max((sound.track + 1 for sound in sounds), default=1))
-        _add_sounds(pool, known, timeline, sounds)
+        add_sounds(pool, known, timeline, sounds, len(EMBEDDED_TRACK_NAMES) + 1, "sound effects")
         _add_markers(timeline, spans, markers)
     except BaseException:
         if previous:
@@ -55,42 +54,17 @@ def build_timeline(
     return name
 
 
-def _known_clips(pool) -> dict:
-    """Every clip of the media pool by its file, so nothing is imported twice."""
-    known = {}
-    folders = [pool.GetRootFolder()]
-    while folders:
-        folder = folders.pop()
-        folders += folder.GetSubFolderList()
-        known |= {_path_key(clip.GetClipProperty("File Path")): clip for clip in folder.GetClipList()}
-    return known
-
-
-def _pool_clip(pool, known: dict, path: Path):
-    key = _path_key(path)
-    if key not in known:
-        imported = pool.ImportMedia([str(path)])
-        if not imported:
-            raise BuildError(f"Resolve cannot import {path}")
-        known[key] = imported[0]
-    return known[key]
-
-
 def _recording_clips(pool, known: dict, spans: list[Span]) -> dict:
     """Media pool clips by recording ID."""
     clips = {}
     for recording in {span.recording.id: span.recording for span in spans}.values():
-        clip = _pool_clip(pool, known, recording.path)
+        clip = pool_clip(pool, known, recording.path)
         # Frames in the plan count at the measured rate, so a different rate would shift every cut.
         rate = float(clip.GetClipProperty("FPS"))
         if abs(rate - float(recording.frame_rate)) > 0.01:
             raise BuildError(f"{recording.path.name}: Resolve reads {rate:g} fps, but the file has {recording.rate_name} fps")
         clips[recording.id] = clip
     return clips
-
-
-def _path_key(path: str | Path) -> str:
-    return os.path.normcase(os.path.normpath(path)) if path else ""
 
 
 def _set_format(timeline, recording: Recording) -> None:
@@ -137,36 +111,6 @@ def _check_result(timeline, spans: list[Span]) -> None:
         audio = timeline.GetItemListInTrack("audio", track) or []
         if [(item.GetStart(), item.GetEnd()) for item in audio] != edges:
             raise BuildError(f"audio track {track} ({name}) does not line up with the video")
-
-
-def _add_sounds(pool, known: dict, timeline, sounds: Sequence[PlacedSound]) -> None:
-    if not sounds:
-        return
-    origin, rate = timeline.GetStartFrame(), float(timeline.GetSettings()["timelineFrameRate"])
-    first_track = len(EMBEDDED_TRACK_NAMES) + 1
-    items = []
-    for sound in sounds:
-        clip = _pool_clip(pool, known, sound.path)
-        # Frames of a sound count at the rate of the project, which can differ from the timeline.
-        scale = float(clip.GetClipProperty("FPS")) / rate
-        length, first = sound.length * scale, floor(sound.offset * scale)
-        items.append({
-            "mediaPoolItem": clip, "mediaType": 2, "trackIndex": first_track + sound.track, "recordFrame": origin + sound.frame,
-            # Without a range, Resolve would use the in and out marks the user has set on the clip.
-            "startFrame": first, "endFrame": first + max(floor(length) if sound.is_shortened else ceil(length), 1),
-        })
-    if not pool.AppendToTimeline(items):
-        raise BuildError("Resolve refused the sound effects")
-    # A sound on top of another one would silently lose a part, so read everything back.
-    for track in {sound.track for sound in sounds}:
-        wanted = [sound for sound in sounds if sound.track == track]
-        placed = timeline.GetItemListInTrack("audio", first_track + track) or []
-        if len(placed) != len(wanted):
-            raise BuildError(f"Resolve placed {len(placed)} of {len(wanted)} sound effects on track {first_track + track}")
-        for item, sound in zip(placed, wanted):
-            is_short = not sound.is_shortened and item.GetDuration() < sound.length - SPARE_SECONDS * rate
-            if item.GetStart() != origin + sound.frame or is_short:
-                raise BuildError(f"the sound effect {sound.path.name} is not where the plan put it")
 
 
 def _add_markers(timeline, spans: list[Span], markers: Sequence[Pin]) -> None:

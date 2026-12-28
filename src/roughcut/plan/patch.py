@@ -3,7 +3,7 @@
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from difflib import get_close_matches
-from typing import TypeVar
+from typing import Protocol, TypeVar
 
 from pydantic import Field, ValidationError
 
@@ -13,11 +13,12 @@ from roughcut.plan.layout import TOUCHING, Layout
 from roughcut.planners.silence_baseline import MIN_CUT_SECONDS
 from roughcut.schemas.base import Record
 from roughcut.schemas.chunk_index import Chapter
-from roughcut.schemas.edit_plan import REASON, Edit, Keep, Marker
+from roughcut.schemas.edit_plan import REASON, Edit, Keep, Marker, Music, Zoom
 
 LONGEST_NAME = 40  # characters of an ID that are repeated in a problem
 LONGEST_FILE_NAME = 80  # the same for the name of a file
 Found = TypeVar("Found")
+Ranged = TypeVar("Ranged", Zoom, Music)
 
 
 class EditRequest(Record):
@@ -35,9 +36,8 @@ class EditRequest(Record):
 
 class MarkerRequest(Record):
     id: str = Field(description="block ID, like rec01_seg_0012")
-    kind: str = Field(description="meme, question, zoom (only an idea that zooms cannot do), music, sfx (a sound the user does not own yet) or other", pattern="^(meme|question|zoom|music|sfx|other)$")
+    kind: str = Field(description="meme, question, zoom (only an idea that zooms cannot do), music (a piece the user does not own yet), sfx (a sound the user does not own yet) or other", pattern="^(meme|question|zoom|music|sfx|other)$")
     note: str = Field(description="one line", min_length=1, max_length=200)
-    file: str | None = Field(None, description="music only: exact name from get_music_library")
 
 
 @dataclass(frozen=True)
@@ -74,15 +74,10 @@ def read_edits(entries: list[dict], footage: Footage, earlier: Sequence[Edit] = 
     return edits, problems
 
 
-def read_markers(entries: list[dict], footage: Footage, music: Collection[str] = ()) -> tuple[list[MarkerRequest], list[str]]:
+def read_markers(entries: list[dict], footage: Footage) -> tuple[list[MarkerRequest], list[str]]:
     def read(entry: object) -> MarkerRequest:
         request = MarkerRequest.model_validate(entry)
         find_block(request.id, footage)
-        if request.file is not None:
-            if request.kind != "music":
-                raise ValueError("file only works with kind music")
-            if request.file not in music:
-                raise ValueError(missing_file(request.file, music, "music"))
         return request
 
     return read_entries(entries, "markers", read)
@@ -139,6 +134,12 @@ def place_marker(name: str, kind: str, note: str, keep: list[Keep], footage: Foo
     return Marker(id=name, kind=kind, note=note, file=file, recording=block.recording, at=first_moment(block, Layout(keep)))
 
 
+def place_range(item: Ranged, layout: Layout) -> Ranged:
+    """Put the marker of a zoom or a piece of music on its first kept moment. The validator reports it when there is none."""
+    at = layout.first_moment(item.recording, item.start, item.end)
+    return item.model_copy(update={"at": item.start if at is None else round(at, 6)})
+
+
 def first_moment(block: Block, layout: Layout) -> float:
     """Where the block begins to be visible, or where it would when it is cut."""
     kept = layout.first_moment(block.recording, block.anchor, block.end)
@@ -188,6 +189,23 @@ def find_block(name: str, footage: Footage) -> Block:
     if name.startswith(("seg_", "gap_")):
         raise ValueError(f"add the recording to {name[:LONGEST_NAME]}, like rec01_{name[:LONGEST_NAME]}")
     raise ValueError(f"{name[:LONGEST_NAME]} does not exist")
+
+
+class After(Protocol):
+    """A moment that is described by the words before it, or by seconds."""
+
+    after: str | None
+    seconds: float
+
+
+def wanted_moment(block: Block, wanted: After) -> float:
+    if wanted.after is None:
+        return block.anchor + wanted.seconds
+    if block.is_gap:
+        raise ValueError(f"{block.id[:LONGEST_NAME]} has no words, use seconds instead of after")
+    _, last = find_words(wanted.after, [word.text for word in block.words])
+    # A recognized word can end a little after its recording does.
+    return min(block.words[last].end, block.end) + wanted.seconds
 
 
 def missing_file(name: str, library: Collection[str], kind: str = "sfx") -> str:

@@ -16,7 +16,7 @@ Everything runs locally. The core loop makes no paid API calls.
 6. **The diff** compares the finished timeline with the raw recordings and produces training labels.
 
 A planner decides only these things: kept source ranges, sound effect placements (exact file names),
-markers with notes, zooms, and intro and voiceover scripts. It never places music or applies other effects.
+markers with notes, zooms, and intro and voiceover scripts. Music and zooms are added in a second step, after the user's edit. It applies no other effects.
 
 ## Rules
 
@@ -160,13 +160,17 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
   and left out while the rest is saved, so the director only sends the wrong ones again.
 - **Markers** sit on the first kept moment of their block. A marker on a block that is cut makes the plan invalid.
   Colors: blue for memes and questions, pink for zooms, purple for music, cyan for sounds the user does not own yet,
-  red for scripts to record and sand for anything else. A music marker can name a file, which has to be in the library.
+  red for scripts to record and sand for anything else. A marker of kind music is for a piece the user does not own.
 - **Sound effects** start with their block, right after some words of it, or a number of seconds later. The file name has
   to be in the library. Only the sound itself is placed, without the silence around it. When a file holds several sounds,
   `part` chooses one, otherwise the first one plays. The builder uses a second track only for overlaps and ends a sound with the last picture.
 - **Zooms** name a block or a range, and optionally the words or seconds they cover. `medium` makes the webcam 50% of the screen
   wide and `large` 62.5%. `detail` names a box in percent of the picture, which then fills about 60% of the screen. `get_still` shows a moment with
   rulers, or what a box would show. Each zoom gets a marker, and nothing else happens until `roughcut finish`.
+- **Music** names a file from the library, the first and the last block it plays under, and its loudness from -30 to -20 dB (usually -25).
+  It can start or stop after certain words. `stop: cut` ends it abruptly, for a silence or a reaction. A piece ends when the next one starts,
+  and the same file goes on where it stopped before. `patch_plan` warns when a file is shorter than the part it should play under.
+  Like zooms, music is only a marker until `roughcut finish`.
 - **Scripts** are one intro and any number of voiceovers, at most one per block. Their length is estimated from how fast
   the user speaks in the transcripts. A voiceover has room until the next words that are not cut or the next
   voiceover, and a plan with one that is more than 0.5 s too long is invalid. The builder adds a marker for each script
@@ -187,23 +191,35 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
 - An answer has at most about 14,000 characters and says how to get the rest. `director_log.jsonl` counts the characters
   and estimated tokens of every call. There is no limit per video yet.
 
-## Zooms after the user's edit
+## Zooms and music after the user's edit
 
 `roughcut finish` works on the timeline that is open in Resolve and uses the plan in its name.
 
-1. A zoom whose marker is gone is left out. That is how the user turns one down.
+1. A zoom or piece of music whose marker is gone is left out. That is how the user turns one down.
 2. The project is backed up and the timeline is copied. All changes happen on the copy, which is deleted if anything fails.
 3. The footage of each zoom is looked up in the copy, so moved footage keeps its zoom. Footage that is there twice is zoomed the first time.
 4. Every zoom is a second copy of the footage, without sound, on the video track `Zooms` directly above the footage. Tracks above it move up,
    because Resolve can only add a track at the top. The color grade is copied too.
-5. Zooms that were carried out lose their marker in the copy, also when only a part was possible. The others are listed with the reason.
+5. The music goes on the audio track `Music`, which is added if it is missing.
+6. What was carried out loses its marker in the copy, also when only a part was possible. The others are listed with the reason.
 
 - Zooms start and end as hard cuts. One that starts or ends within 0.3 s of a cut or another zoom goes up to it.
 - A zoom that starts during another one takes over until it ends, so medium, large and medium again is possible.
 - The webcam grows in proportion to the space around it, so it stays inside the picture in any corner or at any edge.
 - Not carried out: less than half a second of footage is left, the speed was changed, the clip has a Fusion effect, or the
   user has already changed its framing, such as zoom, position, crop, rotation or opacity. Keyframes from the Edit page cannot be read, so those zooms are not noticed.
-- The timeline needs the shape of the recordings, such as 16:9.
+- The timeline needs the shape of the recordings, such as 16:9. This only matters for zooms.
+- Music plays from the first to the last moment of its footage, over cuts and over what the user added in between. When footage was moved
+  more than 30 s away from the rest, only the longest part gets music.
+- The level is measured on the louder side of what can be heard in the file: 95% of it is quieter than the level in the plan.
+  Silence at both ends of a file is not used.
+- A file that goes on in the next piece becomes one clip. When another piece starts in the middle of a longer one, the longer one
+  does not come back, and it is listed.
+- Music fades in over 0.5 s and out over 1 s. An abrupt stop takes 0.05 s, so it does not click.
+- Not carried out: less than two seconds are left, the file is gone or would need more than the 30 dB Resolve can add, or the user
+  already has something on the music track there.
+- A music track the user has turned off is turned on again, and their own clips on it are turned off instead.
+- Files are not repeated. One that is too short ends early and is listed, but the same file starts again when its next part would not fit.
 - `webcam` is one place for all recordings of a video. Without it, 60 stills are compared to find an area that stays in
   place, and the user confirms the result in `workspace/<video_id>/webcam.jpg`.
 
@@ -274,7 +290,7 @@ so the user can see that nothing is missing. Plans and labels store the version 
 | 2 | Mic |
 | 3 | Game |
 | 4 and up | Sound effects, with extra tracks only for overlaps |
-| Last | Music, left empty for the user |
+| Last | Music, empty until `roughcut finish` |
 
 ## Folder structure
 
