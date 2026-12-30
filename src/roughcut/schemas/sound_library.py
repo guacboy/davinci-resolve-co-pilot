@@ -14,12 +14,18 @@ class LibrarySound(Record):
     file_size: int
     modified_ns: int
     suggestion: str | None = None  # tag from an audio model, None when it was not sure
+    parts: list[tuple[float, float]] | None = None  # the separate sounds in the file, None when nobody looked for them
     suggested_by: str | None = None  # which model listened to the file, None before the first time
 
     @property
     def identity(self) -> tuple[str, int, int]:
         """Changes when the file does."""
         return self.name, self.file_size, self.modified_ns
+
+    @property
+    def playable(self) -> list[tuple[float, float]]:
+        """What can be played on its own. A file without a measurement counts as one sound."""
+        return self.parts or [(0.0, self.duration)]
 
     @property
     def description(self) -> str:

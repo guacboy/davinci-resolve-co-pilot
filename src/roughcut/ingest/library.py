@@ -6,7 +6,10 @@ from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from roughcut.errors import LibraryError
+from roughcut.errors import LibraryError, RecordingError
+from roughcut.ingest.loudness import find_sounds, measure_levels
+from roughcut.intervals import Interval
+from roughcut.media.audio import SAMPLE_RATE, decode_sound
 from roughcut.schemas.sound_library import LibrarySound, SoundLibrary
 
 # Measured in Resolve 21.2.2. It refuses the second group.
@@ -15,10 +18,11 @@ REFUSED_TYPES = {".ogg", ".opus", ".wma"}
 READERS = 6  # files measured at the same time
 
 
-def scan_library(folder: Path, list_path: Path, others: Iterable[Path] = ()) -> tuple[SoundLibrary, list[str]]:
+def scan_library(folder: Path, list_path: Path, others: Iterable[Path] = (), has_parts: bool = False) -> tuple[SoundLibrary, list[str]]:
     """Update the list with new, changed and deleted files. Also returns a line for each file that cannot be used.
 
     Folders in others have their own role, so their files are left out when they are inside this one.
+    With has_parts, the separate sounds in each file are found as well.
     """
     if not folder.is_dir():
         raise LibraryError(f"the library folder {folder} does not exist")
@@ -49,7 +53,9 @@ def scan_library(folder: Path, list_path: Path, others: Iterable[Path] = ()) -> 
         duration = before.duration if is_unchanged else _duration(path)
         if not duration:
             return None
-        heard = before.model_dump(include={"suggestion", "suggested_by"}) if is_unchanged else {}
+        heard = before.model_dump(include={"suggestion", "suggested_by", "parts"}) if is_unchanged else {}
+        if has_parts and heard.get("parts") is None:
+            heard["parts"] = _parts(path, duration)
         return LibrarySound(name=name, duration=duration, tag=before.tag if before else None, file_size=stamp[0], modified_ns=stamp[1], **heard)
 
     with ThreadPoolExecutor(READERS) as pool:
@@ -59,6 +65,14 @@ def scan_library(folder: Path, list_path: Path, others: Iterable[Path] = ()) -> 
     if library.sounds != known or not list_path.exists():
         library.save(list_path)
     return library, problems
+
+
+def _parts(path: Path, duration: float) -> list[Interval]:
+    try:
+        samples = decode_sound(path)
+    except RecordingError:
+        return []
+    return [(start, min(end, duration)) for start, end in find_sounds(measure_levels(samples, len(samples) / SAMPLE_RATE)) if start < duration]
 
 
 def _duration(path: Path) -> float | None:

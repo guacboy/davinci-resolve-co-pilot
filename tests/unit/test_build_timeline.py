@@ -6,6 +6,7 @@ import pytest
 from fakes import FakeClip, FakeFolder, FakeItem, FakeResolve
 
 from roughcut.errors import BuildError
+from roughcut.plan.sounds import PlacedSound
 from roughcut.plan.spans import Span
 from roughcut.resolve.build_timeline import build_timeline
 from roughcut.resolve.otio import write_otio
@@ -180,3 +181,23 @@ def test_otio_layout(tmp_path, new_recording):
     media = video["children"][0]["media_references"]["DEFAULT_MEDIA"]
     assert media["target_url"] == str(recording.path)
     assert media["available_range"]["duration"]["value"] == 600
+
+
+@pytest.mark.parametrize(("is_shortened", "source"), [(False, (23, 37)), (True, (23, 36))])
+def test_sound_that_starts_inside_its_file(resolve, spans, tmp_path, is_shortened, source):
+    """The project counts at 24 fps and the timeline at 60, so frame 58 of the timeline is frame 23 of the sound."""
+    resolve.fps = {"two.wav": "24"}
+    asked, append = [], resolve.AppendToTimeline
+    resolve.AppendToTimeline = lambda items: (asked.append(items), append(items))[1]
+    sound = PlacedSound(tmp_path / "two.wav", 0, 100, 34, is_shortened, offset=58)
+    build_timeline(resolve, "My Video", "cut", spans, tmp_path / "backups", sounds=[sound])
+    [item] = asked[-1]
+    assert (item["startFrame"], item["endFrame"], item["recordFrame"]) == (*source, 216100)
+
+
+def test_offset_in_the_otio_file(spans, tmp_path):
+    write_otio(tmp_path / "cut.otio", "cut", spans, sounds=[PlacedSound(tmp_path / "two.wav", 0, 100, 34, offset=58)])
+    tracks = json.loads((tmp_path / "cut.otio").read_text(encoding="utf-8"))["tracks"]["children"]
+    [clip] = [item for track in tracks for item in track["children"] if item["name"] == "two.wav"]
+    media = clip["media_references"]["DEFAULT_MEDIA"]["available_range"]
+    assert [(part["start_time"]["value"], part["duration"]["value"]) for part in (clip["source_range"], media)] == [(58, 34), (0, 92)]

@@ -5,7 +5,7 @@ Resolve accepts many bad spans without an error (see docs/m0_findings.md), so th
 
 from collections.abc import Collection
 
-from roughcut.plan.sounds import missing_file
+from roughcut.plan.patch import missing_file
 from roughcut.plan.spans import keep_span, marker_span, plan_spans
 from roughcut.schemas.edit_plan import EditPlan
 from roughcut.schemas.recording import Recording
@@ -46,6 +46,9 @@ def validate_plan(plan: EditPlan, recordings: list[Recording], library: Collecti
     if not problems:
         spans = plan_spans(plan, recordings)
         problems = [f"{marker.id}: has a {marker.kind} marker, but is cut" for marker in plan.markers if not marker_span(marker, spans)]
+        problems += [f"{zoom.id}: the footage of its {zoom.size} zoom is cut" for zoom in plan.zooms if not marker_span(zoom, spans)]
+        problems += [f"{item.id}: the footage for {item.file} is cut" for item in plan.music if not marker_span(item, spans)]
+        problems += [f"{item.id}: has a subtitle, but its words are cut" for item in plan.subtitles if not marker_span(item, spans)]
         for sound in plan.sfx:
             if sound.file not in library:
                 problems.append(f"{sound.id}: {missing_file(sound.file, library)}")

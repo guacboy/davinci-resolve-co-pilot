@@ -120,7 +120,7 @@ def test_order_of_the_edits_makes_no_difference(footage):
     (edit("seg_0001", "cut", reason="Not a code"), "reason: String should match"),
     (edit("seg_0001", "cut", text="We"), "only work with trim"),
     (edit("seg_0001", "cut", extra=1), "extra: Extra inputs"),
-    (edit("seg_0001", "trim"), "needs either text"),
+    (edit("seg_0001", "trim"), "needs text, start and end, or silence"),
     (edit("seg_0001", "trim", text="We go left"), "removes no words"),
     (edit("seg_0001", "trim", text="go right"), "not in the sentence"),
     (edit("seg_0002", "trim", text="don't"), "more than once"),
@@ -154,8 +154,8 @@ def test_marker_sits_on_the_first_kept_moment(footage, entries, at):
 
 def test_wrong_markers_are_named(footage):
     good = {"id": "rec01_seg_0001", "kind": "meme", "note": "cat"}
-    markers, problems = read_markers([good, good | {"kind": "sfx"}, good | {"note": ""}, good | {"note": "x" * 201}, good | {"id": "ch01"}, 7], footage)
-    assert [marker.model_dump() for marker in markers] == [good]
+    markers, problems = read_markers([good, good | {"kind": "sound"}, good | {"note": ""}, good | {"note": "x" * 201}, good | {"id": "ch01"}, 7], footage)
+    assert [marker.model_dump(exclude_none=True) for marker in markers] == [good]
     assert len(problems) == 5
 
 

@@ -11,20 +11,21 @@ Everything runs locally. The core loop makes no paid API calls.
    - Claude Desktop, connected through this project's MCP server
    - fine-tuned local model
 3. **The builder** validates the plan and creates a new Resolve timeline from it.
-4. The user finishes the edit in Resolve.
-5. **The diff** compares the finished timeline with the raw recordings and produces training labels.
+4. The user adjusts the cut in Resolve.
+5. **Finish** copies that timeline and carries out the zooms, the music and the subtitles of the plan on the copy. The user completes the edit there.
+6. **The diff** compares the finished timeline with the raw recordings and produces training labels.
 
 A planner decides only these things: kept source ranges, sound effect placements (exact file names),
-markers with notes, and intro and voiceover scripts. It never places music or applies effects.
+markers with notes, zooms, music, subtitles, and intro and voiceover scripts. Zooms, music and subtitles are added in a second step, after the user's edit. It applies no other effects.
 
 ## Rules
 
 - Stages communicate through schema-validated files. Plans are immutable versions. Each version names the one
   before it and holds all edits of the director, so the versions are the patch log.
-- Resolve changes only through `validate_plan`, `patch_plan` and `build_timeline`.
+- Resolve changes only through `validate_plan`, `patch_plan`, `build_timeline` and the command `roughcut finish`.
 - Every build exports a `.drp` backup first and creates a new timeline. It never edits an existing one.
 - Dead air requires a silent mic track. In pauses over 2 seconds it also requires no notable event on the game track.
-- Cuts keep 100 to 200 ms of padding.
+- Cuts keep 20 to 200 ms of padding, 40 ms unless the settings say otherwise.
 - Every plan and training example records its schema version, style guide version and planner model.
 - A plan stores the recordings it was made for, with file size and time, and builds only with those.
 - Labels come from the final cut against the raw footage, never against the planner's draft.
@@ -39,7 +40,7 @@ Both are ignored by git and have a committed example.
 | File | Keys |
 |---|---|
 | `config.yaml` | `library.sfx_dir`, `library.music_dir`, `library.png_dir`, `library.green_screen_dir`, `workspace_dir`, `dead_air.mic_silence_db`, `dead_air.min_silence_seconds`, `dead_air.game_event_db`, `dead_air.padding_ms`, `transcription.model`, `transcription.language`, `summarizer.server`, `summarizer.model`, `local_planner.server`, `local_planner.model`, `local_planner.adapter`, `trainer.model`, `trainer.converter`, `references` |
-| `projects/<video_id>.yaml` | `video_id`, `resolve_project_name`, `raw_footage_dir`, `voiceover_dir`, `final_video_dir`, `recording_order` |
+| `projects/<video_id>.yaml` | `video_id`, `resolve_project_name`, `raw_footage_dir`, `voiceover_dir`, `final_video_dir`, `recording_order`, `webcam` |
 
 - Configured folders are read in place and never modified.
 - When folders are nested, the most specific one decides a clip's type. Two roles on one folder is an error.
@@ -53,7 +54,9 @@ Both are ignored by git and have a committed example.
 
 1. Quiet mic ranges are found by loudness. A recognized word inside one ends it, so quiet speech stays.
    Speech recognition starts many words too early and stretches some over the pause next to them. Those are first shortened to where they are heard,
-   with a limit 18 dB lower so soft speech stays. The transcript keeps both the recognized and the exact times.
+   with a limit 18 dB lower so soft speech stays. Of breaths and other sound 8 dB below the normal limit, at most 0.1 s stays at
+   each end of a word, unless the whole word is quiet. Then a word gets up to 0.5 s of the louder sound that touches it,
+   because some are recognized too late, and a cut would clip them. The transcript keeps both the recognized and the exact times.
 2. Game events are ranges clearly louder than the game track usually is. They stay, except in a pause of up to
    2 seconds, because a fast pace matters more there.
 3. What remains is cut, minus the padding on each side that borders kept material.
@@ -136,7 +139,7 @@ Reading the rendered video when the timeline is gone (Demucs and Whisper) is not
 ## Director
 
 Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_index`, `get_chunk`,
-`get_sfx_library`, `get_style_policy`, `get_reference_profile`, `get_last_diff_report`, `patch_plan`, `validate_plan`,
+`get_frames`, `get_still`, `read_cut`, `get_sfx_library`, `get_music_library`, `get_style_policy`, `get_reference_profile`, `get_last_diff_report`, `patch_plan`, `validate_plan`,
 `build_timeline`, `get_style_guide_version` and `sync_style_guide`.
 
 - **Chapters** last about 4 minutes, or a fortieth of all footage if that is longer. They end at the longest pause
@@ -149,19 +152,40 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
   The kept ranges are always computed again from the draft and all edits, so the order of the edits does not matter.
 - Cutting a sentence also removes a short pause next to it, but never the padding of its neighbors.
 - Keeping a sentence does not bring back dead air around it. Keeping a gap by its own ID brings back all of it.
-- A trim falls between two words. It names the words that stay, or the seconds to remove.
+- A trim falls between two words. It names the words that stay, or the seconds to remove. With `silence` it also removes
+  every silence over 0.3 s inside the block and leaves the padding next to the voice. The plan stores these ranges.
+- **Cuts in the middle of speech**: when the mic is never quiet within 0.03 s of a cut, `patch_plan`, `read_cut` and
+  `validate_plan` name it with the nearest pauses. The plan still counts, because sometimes only one of two sentences can stay.
 - **Patches** name the plan version they are based on, and an older one is refused. Entries with a problem are named
   and left out while the rest is saved, so the director only sends the wrong ones again.
 - **Markers** sit on the first kept moment of their block. A marker on a block that is cut makes the plan invalid.
-  Colors: blue for memes and questions, pink for zooms, purple for music, red for scripts to record and sand for
-  anything else.
+  Colors: blue for memes and questions, pink for zooms, purple for music, cream for subtitles, cyan for sounds the user does not own yet,
+  red for scripts to record and sand for anything else. A marker of kind music is for a piece the user does not own.
 - **Sound effects** start with their block, right after some words of it, or a number of seconds later. The file name has
-  to be in the library. The builder uses a second track only for overlaps and ends a sound with the last picture.
+  to be in the library. Only the sound itself is placed, without the silence around it. When a file holds several sounds,
+  `part` chooses one, otherwise the first one plays. The builder uses a second track only for overlaps and ends a sound with the last picture.
+- **Zooms** name a block or a range, and optionally the words or seconds they cover. `large` makes the webcam 50% of the screen
+  wide, and `medium` is halfway between that and the whole picture. `detail` names a box in percent of the picture, which then fills about 60% of the screen.
+  `highlight` names a tight box around a line of text or an item: the rest gets darker and it comes to the middle, up to 70% of the screen wide.
+  `patch_plan` asks for a transition sound with every highlight. `get_still` shows a moment with rulers, or what a box would show. Each zoom gets a marker, and nothing else happens until `roughcut finish`.
+- **Music** names a file from the library, the first and the last block it plays under, and its loudness from -30 to -20 dB (usually -25).
+  It can start or stop after certain words. `stop: cut` ends it abruptly, for a silence or a reaction. A piece ends when the next one starts,
+  and the same file goes on where it stopped before. `patch_plan` warns when a file is shorter than the part it should play under.
+  Like zooms, music is only a marker until `roughcut finish`.
+- **Subtitles** name a sentence, and optionally the words of it that are shown. `show` replaces words that were recognized wrong.
+  A line takes at most 94% of the width of the picture, about 32 characters, measured by the width of its letters. A longer text is divided near its middle, at the end of a clause if there is one, and two lines are the limit.
+  The plan stores the time of every word. A line of an older plan that is too wide gets smaller letters. `patch_plan` warns when some of the words are cut or two subtitles overlap.
 - **Scripts** are one intro and any number of voiceovers, at most one per block. Their length is estimated from how fast
   the user speaks in the transcripts. A voiceover has room until the next words that are not cut or the next
   voiceover, and a plan with one that is more than 0.5 s too long is invalid. The builder adds a marker for each script
   and writes `voiceover_scripts.md`.
 - `get_chunk` names the longest gaps that are cut, so one can be kept as footage for a voiceover.
+- **Frames**: `get_frames` shows up to 20 stills of what the plan keeps of a chapter or a range, on one picture of about 2,500
+  tokens. The director looks at every chapter before it decides, because the words alone do not say which place is shown.
+- **Reading the cut**: `read_cut` lists everything the plan keeps in order and where sentences were cut. The director reads
+  it like a new viewer before it builds, so no line stays without the context that explains it. It also shows every
+  silence over 0.3 s that is left. Those come from the loudness of the mic, because some words are recognized much too long.
+  Ingest saves the loudness in `levels/`. For older videos it is measured on the first call.
 - A plan keeps the padding it was started with. A new `padding_ms` counts from the next `roughcut plan`.
 - Without a plan, the first call creates the draft of the silence baseline. Running `roughcut plan` starts over.
 - If a recording was transcribed again with other words, the newest plan is refused, because its IDs could mean
@@ -170,6 +194,49 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
   to the target. The habits are the average of the five newest finished videos. Without any, the aim is the target.
 - An answer has at most about 14,000 characters and says how to get the rest. `director_log.jsonl` counts the characters
   and estimated tokens of every call. There is no limit per video yet.
+
+## Zooms, music and subtitles after the user's edit
+
+`roughcut finish` works on the timeline that is open in Resolve and uses the plan in its name.
+
+1. A zoom, piece of music or subtitle whose marker is gone is left out. That is how the user turns one down.
+2. The project is backed up and the timeline is copied. All changes happen on the copy, which is deleted if anything fails.
+3. The footage of each zoom is looked up in the copy, so moved footage keeps its zoom. Footage that is there twice is zoomed the first time.
+4. Every zoom is a second copy of the footage, without sound, on the video track `Zooms` directly above the footage. Tracks above it move up,
+   because Resolve can only add a track at the top. The color grade is copied too.
+5. The music goes on the audio track `Music`, which is added if it is missing.
+6. Subtitles are Text+ titles on the new video track `Subtitles` above all others, so each one can still be changed. This opens the Edit page.
+7. What was carried out loses its marker in the copy, also when only a part was possible. The others are listed with the reason.
+
+- Zooms take 10 frames (at 60 fps) to get from the whole picture, or from the zoom right before them, to their place. They end as hard cuts.
+  A zoom that goes on over a cut does not start again. The clip has its final zoom in the Inspector, and a Fusion composition only makes the
+  movement, because Resolve scripts cannot set keyframes of the Edit page. The movement counts from the first frame, so it survives trimming.
+- The edges of a highlight are moved to the clearest straight edges near the given box, compared over all of its frames. When a number in the text
+  changes the width, the box follows. Where no edge is found, the given one stays.
+- A zoom that starts or ends within 0.3 s of a cut or another zoom goes up to it.
+- A zoom that starts during another one takes over until it ends, so medium, large and medium again is possible.
+- The webcam stays inside the picture in any corner or at any edge. The gaps above and below it are even, unless the picture would end there.
+- Not carried out: less than half a second of footage is left, the speed was changed, the clip has a Fusion effect, or the
+  user has already changed its framing, such as zoom, position, crop, rotation or opacity. Keyframes from the Edit page cannot be read, so those zooms are not noticed.
+- The timeline needs the shape of the recordings, such as 16:9. This only matters for zooms.
+- Music plays from the first to the last moment of its footage, over cuts and over what the user added in between. When footage was moved
+  more than 30 s away from the rest, only the longest part gets music.
+- The level is measured on the louder side of what can be heard in the file: 95% of it is quieter than the level in the plan.
+  Silence at both ends of a file is not used.
+- A file that goes on in the next piece becomes one clip. When another piece starts in the middle of a longer one, the longer one
+  does not come back, and it is listed.
+- Music fades in and out over 10 frames (at 60 fps). An abrupt stop takes 0.05 s, so it does not click.
+- Not carried out: less than two seconds are left, the file is gone or would need more than the 30 dB Resolve can add, or the user
+  already has something on the music track there.
+- A music track the user has turned off is turned on again, and their own clips on it are turned off instead.
+- Files are not repeated. One that is too short ends early and is listed, but the same file starts again when its next part would not fit.
+- Subtitles pop in within 8 frames. They start when the voice does, because recognized words often begin in the pause before them.
+- Subtitles follow the mic. A line is shown from its first to its last word, for at least 0.7 s, and until the next line when that starts
+  within 0.3 s. When footage is there twice, the first place where all words are heard in their order counts, for both lines.
+- A line is not carried out when one of its words is cut, when the words are more than 2 s apart now, or when less than 0.3 s are left to read it.
+- Subtitles are lowercase in Open Sans ExtraBold, white with a thick black outline and a shadow. They sit in the center of the bottom half of the picture (a quarter of the height), so the viewer reads them without looking far from the middle. The font has to be installed.
+- `webcam` is one place for all recordings of a video. Without it, 60 stills are compared to find an area that stays in
+  place, and the user confirms the result in `workspace/<video_id>/webcam.jpg`.
 
 ## Local planner
 
@@ -212,8 +279,9 @@ less than half of what the draft kept of it is in the finished edit. The example
 ## Sound library
 
 `roughcut library` lists the sounds in `library.sfx_dir` and `library.music_dir`, with subfolders, in
-`library/sfx_library.json` and `library/music_library.json` inside the workspace. The director also gets new sound effects without it.
+`library/sfx_library.json` and `library/music_library.json` inside the workspace. The director also gets new files without it.
 
+- Each sound effect is divided into separate sounds wherever it is silent for more than 0.7 s. Silent means 40 dB below its loudest moment.
 - The user can write a `tag` for each file there. It stays when the file is renamed or replaced.
 - With the optional packages, CLAP listens to each new or changed file and writes a `suggestion`. It has to be clearly
   ahead of all other tags, because most weak guesses about voice and meme clips were wrong. In the user's library of 150 sound effects,
@@ -237,7 +305,7 @@ so the user can see that nothing is missing. Plans and labels store the version 
 | 2 | Mic |
 | 3 | Game |
 | 4 and up | Sound effects, with extra tracks only for overlaps |
-| Last | Music, left empty for the user |
+| Last | Music, empty until `roughcut finish` |
 
 ## Folder structure
 

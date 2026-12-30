@@ -46,12 +46,11 @@ def _sound_clips(sounds: list[PlacedSound], rate: Fraction) -> list[dict]:
     for sound in sounds:
         if sound.frame > position:
             found.append({"OTIO_SCHEMA": "Gap.1", "name": "", "source_range": _time_range(0, sound.frame - position, rate)})
-        length = _time_range(0, sound.length, rate)
         found.append({
-            "OTIO_SCHEMA": "Clip.2", "name": sound.path.name, "enabled": True, "source_range": length,
+            "OTIO_SCHEMA": "Clip.2", "name": sound.path.name, "enabled": True, "source_range": _time_range(sound.offset, sound.length, rate),
             "active_media_reference_key": "DEFAULT_MEDIA",
             "media_references": {"DEFAULT_MEDIA": {
-                "OTIO_SCHEMA": "ExternalReference.1", "name": sound.path.name, "target_url": str(sound.path), "available_range": length,
+                "OTIO_SCHEMA": "ExternalReference.1", "name": sound.path.name, "target_url": str(sound.path), "available_range": _time_range(0, sound.offset + sound.length, rate),
             }},
         })
         position = sound.frame + sound.length

@@ -172,3 +172,27 @@ The other cases are covered by `tests/unit/` (`test_sounds.py`, `test_scripts.py
 | File from an older schema version | Refused or converted with a message | Unit |
 | Project with existing timelines | They are the same after success and after failure | Live |
 | Core loop without a network connection | Works once the models are downloaded | Manual |
+
+## Zooms after the edit: checks that need a person
+
+The other cases are covered by `test_zooms.py`, `test_finish_timeline.py` and `test_webcam.py` in `tests/unit/`, and by
+`tests/resolve/test_live_finish.py`, which measures the zoomed picture that Resolve renders in HD and 4K.
+
+| Case | Expected | Type |
+|---|---|---|
+| `roughcut finish` on a real edit | The zooms sit on the right moments and look good | Manual |
+| Webcam search in your own recordings | The yellow box in `webcam.jpg` fits the webcam | Manual |
+| Clip with zoom keyframes from the Edit page | The zoom covers them, because they cannot be read | Manual |
+| Compound clip that is zoomed or cropped as a whole | The zoom ignores that, because it is not noticed | Manual |
+
+## Highlights, music and subtitles after the edit: checks that need a person
+
+The other cases are covered by `test_animate.py`, `test_music.py` and `test_subtitles.py` in `tests/unit/`, and by
+`test_live_look.py` and `test_live_ntsc.py` in `tests/resolve/`, which measure the pictures that Resolve renders.
+
+| Case | Expected | Type |
+|---|---|---|
+| Playback of an edit with many zooms and subtitles | Runs smoothly, or does after Playback > Render Cache is on | Manual |
+| Subtitles while you listen | Every line starts with the voice, and is easy to read | Manual |
+| Music under speech | You understand every word, and the fades sound natural | Manual |
+| Highlight on text in a real game | The box fits the text on every frame | Manual |

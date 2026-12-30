@@ -9,3 +9,8 @@ final_video_dir: "D:/YouTube/Final Videos/Example Video"
 
 # Optional. File names in playback order. Leave empty to sort by OBS timestamp.
 recording_order: []
+
+# Optional. Where your webcam is, in percent of the picture: left, top, right, bottom.
+# "roughcut finish" finds it and shows you the line to put here.
+# Example: [75, 75, 100, 100]
+webcam:

@@ -6,7 +6,7 @@ How Resolve reports each case was measured, see docs/m0_findings.md.
 
 import json
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from math import ceil, floor
 from pathlib import Path
@@ -37,6 +37,7 @@ class Piece:
     audio_track: int | None = None  # which embedded track an audio piece plays, counting from 1
     zoom: float | None = None
     fusion_comps: int = 0
+    item: object = field(default=None, compare=False, repr=False)  # the item in Resolve
 
 
 @dataclass(frozen=True)
@@ -66,7 +67,10 @@ def read_timeline(resolve, project_name: str) -> FinishedTimeline:
     if len(found) != 1:
         names = ", ".join(timeline.GetName() for timeline in found) or "none"
         raise DiffError(f"the project needs exactly one timeline, the finished one. Delete the others first (found: {names})")
-    timeline = found[0]
+    return read_pieces(found[0])
+
+
+def read_pieces(timeline) -> FinishedTimeline:
     rate = snap_rate(Fraction(float(timeline.GetSettings()["timelineFrameRate"])))
     length = Fraction(timeline.GetEndFrame() - timeline.GetStartFrame())
     window = _Window(Fraction(0), length, Fraction(0))
@@ -126,6 +130,7 @@ def _item(item, media: str, track: int, rate: Fraction, window: _Window, first: 
         # Resolve returns no properties while the timeline is not the open one.
         zoom=(item.GetProperties() or {}).get("ZoomX") if media == "video" else None,
         fusion_comps=(item.GetFusionCompCount() or 0) if media == "video" else 0,
+        item=item,
     )
 
 

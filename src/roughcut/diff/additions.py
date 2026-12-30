@@ -12,6 +12,7 @@ from roughcut.schemas.final_cut import Clip, VoiceoverTake
 SAME_MOMENT_SECONDS = 0.25
 SAME_PLACE_SECONDS = 0.75  # another sound this close took over its job
 LONGEST_MOVE_SECONDS = 15.0  # further away, it is a removed and an added one
+SAME_SOUND_SECONDS = 0.5  # the separate sounds of one file are further apart than this
 SAME_SCRIPT = 0.5  # share of the spoken words that come from the script
 MOST_LINES = 8
 
@@ -61,15 +62,20 @@ def _file(clip: Clip) -> str:
 
 
 def used_sounds(clips: list[Clip]) -> list[Clip]:
-    """One entry per sound, also when the user split it."""
+    """One entry per sound, also when the user split it. Another sound of the same file is further away in it."""
     sounds = sound_clips(clips, "sfx")
     return [
         sound for sound in sounds
         if not any(
-            other.file == sound.file and other is not sound and abs(other.end - sound.start) < 0.02 and other.source_start < sound.source_start
+            other.file == sound.file and other is not sound and abs(other.end - sound.start) < 0.02
+            and other.source_start < sound.source_start < _source_end(other) + SAME_SOUND_SECONDS
             for other in sounds
         )
     ]
+
+
+def _source_end(clip: Clip) -> float:
+    return clip.source_start + (clip.end - clip.start) * abs(clip.speed) / 100
 
 
 def compare_scripts(plan: EditPlan, takes: list[VoiceoverTake], clips: Sequence[Clip] = ()) -> tuple[list[ScriptResult], int]:

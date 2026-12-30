@@ -129,7 +129,7 @@ def library(tmp_path_factory):
 
 def sounds_at(spans, library, *wanted: tuple[str, float]):
     sfx = [Sfx(id="rec01_seg_0001", file=file, reason="test", recording="rec01", at=at) for file, at in wanted]
-    return place_sounds(sfx, spans, {name: seconds for name, (seconds, _, _) in SOUNDS.items()}, library)
+    return place_sounds(sfx, spans, {name: [(0.0, seconds)] for name, (seconds, _, _) in SOUNDS.items()}, library)
 
 
 def test_sounds_on_their_tracks(resolve, recordings, library, tmp_path):

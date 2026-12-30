@@ -9,6 +9,7 @@ import yaml
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, ValidationInfo, field_validator
 
 from roughcut.errors import ConfigError
+from roughcut.schemas.base import Box
 
 FORBIDDEN_IN_NAMES = '<>:"/\\|?*'
 NO_BREAK_SPACE = "\xa0"
@@ -76,7 +77,7 @@ class DeadAir(Settings):
     mic_silence_db: float = Field(-42.0, ge=-90, le=0)
     min_silence_seconds: float = Field(0.4, ge=0.2, le=30)
     game_event_db: float = Field(9.0, gt=0, le=60)
-    padding_ms: int = Field(100, ge=100, le=200)
+    padding_ms: int = Field(40, ge=20, le=200)
 
 
 class Transcription(Settings):
@@ -146,6 +147,7 @@ class Project(Settings):
     voiceover_dir: OptionalFolder = None
     final_video_dir: OptionalFolder = None
     recording_order: list[str] = []
+    webcam: Box | None = None  # where the webcam is in the recordings, in percent
 
 
 SettingsType = TypeVar("SettingsType", bound=Settings)

@@ -68,7 +68,7 @@ def test_missing_file_and_folder_are_config_errors(tmp_path):
     ("library.sfx_dir", ""),
     ("library.sfx_dir", None),
     ("workspace_dir", ["a"]),
-    ("dead_air.padding_ms", 99),
+    ("dead_air.padding_ms", 19),
     ("dead_air.padding_ms", 201),
     ("dead_air.padding_ms", 150.5),
     ("dead_air.padding_ms", "150"),

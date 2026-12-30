@@ -61,6 +61,7 @@ The steps also run one at a time:
 | `roughcut ingest` | `chunk_index.json`: speech, silences and loud moments |
 | `roughcut plan` | `plans/edit_plan_v001.json`, with a new number each time |
 | `roughcut build` | A Resolve timeline from the newest plan, or from `--plan <file>` |
+| `roughcut finish` | A copy of your edited timeline with the zooms, music and subtitles of the plan |
 | `roughcut diff` | `final_cut.json`: what you kept and added. `diff_report.json`: how that differs from the plan |
 
 Run `roughcut diff projects/my-video.yaml` once the edit is finished, with its project open in Resolve. The
@@ -72,9 +73,10 @@ only transcribed once per recording, so repeat runs are faster.
 ## Let Claude direct the rough cut
 
 Claude Desktop can review the draft, cut or keep single sentences, place your sound effects, write intro and voiceover
-scripts, leave markers with ideas, and build the timeline.
+scripts, choose zooms, subtitles and music from your folder, leave markers with ideas (such as a sound you could add), and build the timeline.
 It works through a small server on your computer and needs no API key. What Claude reads goes through your normal
-Claude subscription: transcripts, chapter summaries, measurements and the names of your sound effects. Video and audio stay on your computer.
+Claude subscription: transcripts, chapter summaries, measurements, the names of your sound effects and music, and still pictures of your
+footage, webcam included. Claude does not get the video files or any sound.
 
 **Optional: chapter summaries.** Download the CUDA build of [llama.cpp](https://github.com/ggml-org/llama.cpp/releases)
 (tested with b13712: the `llama` and `cudart` zip files for `win-cuda-13.5-x64`) and `gemma-4-E4B-it-Q4_0.gguf` from
@@ -105,11 +107,32 @@ graphics memory while it runs. Git ignores `local_ai/`.
 Scripts to record are red markers in the timeline and in `workspace/<video_id>/voiceover_scripts.md`. Save your
 recordings in the `voiceover_dir` of the video, so `roughcut diff` can compare them with the scripts.
 
+**Add the zooms, the music and the subtitles.** Claude also writes down exact zooms: which words they cover, and whether they show your webcam (medium or
+large), a detail of the game, or a highlight: one line of text or item that comes to the middle while the rest gets darker. For music, it names the file, where it starts and stops, and how loud it is. For subtitles, it names
+the words. These are pink, purple and cream markers at first. Adjust the cut and delete the markers of what you do not want.
+Then save, leave your timeline open in Resolve and run:
+
+```bash
+roughcut finish projects/my-video.yaml
+```
+
+This adds a new timeline with "finished" in its name and leaves yours as it is. The zooms sit on their own video track,
+below your pictures and titles. Each one eases in, and you can still change its size in the Inspector. They follow the footage, also when you have moved it. Zooms that cannot be added are listed with the reason and
+keep their marker, for example when their footage is cut or when you have already zoomed there. The first time, the command looks for your
+webcam, saves a picture with a box around it and prints the line to add to the settings file of the video.
+
+The music goes on the Music track and follows the footage too. It is never placed over something you already have on that track. Its loud moments
+are between -30 and -20 dB, and you can change the volume of each clip as usual. Claude chooses by file name, folder and tag, because it cannot hear your music.
+
+Subtitles are for single lines, such as punchlines, and not for everything you say. They are normal Text+ titles on the track Subtitles, in white
+Open Sans ExtraBold with a black outline that pop in when you start to speak, so you can correct a word in the Inspector. Install the font
+[Open Sans](https://fonts.google.com/specimen/Open+Sans) before you use them. A line whose words you have cut is left out and listed.
+
 Every change is saved as a new plan version in `workspace/<video_id>/plans/`. To start over from the plain draft, run
 `roughcut plan`. `director_log.jsonl` shows how much text each step used.
 
-**Describe your sound effects (optional).** File names are often enough. To add more, run `roughcut library` and write a
-`tag` for a file in `workspace/library/sfx_library.json`. Later scans keep your tags. Resolve cannot import `.ogg`,
+**Describe your sounds (optional).** File names are often enough. To add more, run `roughcut library` and write a
+`tag` for a file in `sfx_library.json` or `music_library.json` in `workspace/library/`. Later scans keep your tags. Resolve cannot import `.ogg`,
 `.opus` and `.wma`, so convert those files.
 
 With two more packages, `roughcut library` also listens to your files and writes a `suggestion` for the sounds it

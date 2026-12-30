@@ -78,7 +78,7 @@ def make_examples(finished: FinishedVideo) -> list[TrainingExample]:
     video, index, final = finished.video, finished.index, finished.final
     draft = video.draft(index)
     guide = load_style_guide(video.config.workspace_dir)
-    library = fitting_sounds(video.sfx_library().sounds)
+    library = fitting_sounds(video.sound_library("sfx").sounds)
     profile = video.workspace / "finished_profile.json"
     # The style this edit really has. When planning, the aim for the next video takes its place.
     style = VideoProfile.load(profile).metrics if profile.exists() else None

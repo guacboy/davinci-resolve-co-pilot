@@ -5,7 +5,7 @@ from fakes import FakeTranscriber
 from talk import say
 from test_library import write_sound
 
-from roughcut.diff.additions import compare_scripts, compare_sounds
+from roughcut.diff.additions import compare_scripts, compare_sounds, used_sounds
 from roughcut.diff.report import compare
 from roughcut.diff.suggestions import suggest
 from roughcut.diff.voiceovers import find_takes
@@ -197,3 +197,21 @@ def test_suggestions_need_three_corrections(new_recording):
         "You removed 2 of 3 planned sound effects. Use fewer?", "You added a.wav 3 times yourself. Name it as a favorite?",
         "You did not record 3 of 3 scripts. Suggest fewer?",
     ]
+
+
+def test_two_sounds_of_one_file_are_not_a_split():
+    """The second one starts when the first one ends, but plays another part of the file."""
+    played = [heard("a.wav", 5, 0.5, source_start=1), heard("a.wav", 5.5, 0.5, source_start=8)]
+    assert [sound.change for sound in compare_sounds([wanted("a.wav", 105), wanted("a.wav", 105.5)], [*FOOTAGE, *played])] == ["kept", "kept"]
+
+
+@pytest.mark.parametrize(("speed", "second_start", "count"), [
+    pytest.param(200, 1, 1, id="twice as fast"),
+    pytest.param(50, 0.25, 1, id="half as fast"),
+    pytest.param(100, 0.9, 1, id="small piece deleted"),
+    pytest.param(100, 1.13, 2, id="next sound of the file"),
+    pytest.param(100, 0, 2, id="played again"),
+])
+def test_split_or_another_sound(speed, second_start, count):
+    """The first clip plays half a second of the timeline, from the start of the file."""
+    assert len(used_sounds([heard("a.wav", 5, 0.5, 0, speed=speed), heard("a.wav", 5.5, 0.5, second_start, speed=speed)])) == count

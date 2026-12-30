@@ -9,6 +9,10 @@ class ConfigError(RoughcutError):
     """A settings file is missing, malformed or contradictory."""
 
 
+class OpenQuestion(ConfigError):
+    """A setting is missing that only the user can confirm. Nothing went wrong."""
+
+
 class RecordingError(RoughcutError):
     """The recordings of a video cannot be used."""
 
