@@ -45,6 +45,9 @@ INSTRUCTIONS = """You direct the rough cut of one gaming video. A draft with the
    piece before it with stop cut and add the same file again after it, which goes on where it stopped. If no piece in the
    library fits, add a marker of kind music that says what to search for.
 9. Add zooms where the style guide asks for them: medium and large make the webcam bigger, detail shows a part of the game.
+   highlight is for one line of text or one item the user talks about, such as a line of the debug screen: everything else gets
+   darker and it comes to the middle. Check its box with get_still and highlight, and give every highlight a short transition
+   sound from get_sfx_library that starts at the same moment.
    They are carried out exactly as you write them, so say which words or seconds they cover. For a detail, look at the moment
    with get_still, read the box from the rulers, and call it again with that box to check it. For a push from medium to large,
    add a second zoom that starts later. The markers for zooms, music
@@ -114,9 +117,10 @@ def make_server(director: Director) -> MCPServer:
         id: Annotated[str, Field(description="block ID, like rec01_seg_0012")],
         seconds: Annotated[float, Field(description="this long after the start of the block")] = 0.0,
         box: Annotated[list[float] | None, Field(description="left, top, right and bottom in percent, to see what a detail zoom with this box shows")] = None,
+        highlight: Annotated[bool, Field(description="with a box: show what a highlight cuts out instead")] = False,
     ) -> list:
-        """One large picture of a moment with rulers in percent, to choose and check the box of a detail zoom."""
-        sheet = call("get_still", video_id, id=id, seconds=seconds, box=box)
+        """One large picture of a moment with rulers in percent, to choose and check the box of a detail zoom or a highlight."""
+        sheet = call("get_still", video_id, id=id, seconds=seconds, box=box, highlight=highlight)
         return [sheet.text, Image(data=sheet.jpeg, format="jpeg")]
 
     @server.tool(annotations=READ, structured_output=False)

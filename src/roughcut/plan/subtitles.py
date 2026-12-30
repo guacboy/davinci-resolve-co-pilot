@@ -12,12 +12,13 @@ from roughcut.plan.zooms import Shown
 from roughcut.schemas.base import Record
 from roughcut.schemas.edit_plan import Keep, Subtitle, SubtitleLine
 
-LONGEST_LINE = 40  # characters, about 80% of the width of the picture
+LONGEST_LINE = 36  # characters, about 90% of the width of the picture
 SHORTEST_SECONDS = 0.7  # a quick word stays this long, so it can be read
 FLASH_SECONDS = 0.3  # less than this cannot be read at all
 NEAR_SECONDS = 0.3  # one that ends this close to the next one stays until it starts
 APART_SECONDS = 2.0  # the user can put this much between two words of a line
 HEARD_SECONDS = 0.05  # a word of which less is left counts as cut
+LEFTOVER_SECONDS = 0.1  # sound of the word before that can be at the start of a word
 SAME_MOMENT = 2  # frames that two tracks can differ because of rounding
 
 
@@ -68,6 +69,20 @@ def _subtitle(request: SubtitleRequest, footage: Footage) -> Subtitle:
         lines = [SubtitleLine(text=_tidy(shown[:half]), words=said[:spoken]), SubtitleLine(text=_tidy(shown[half:]), words=said[spoken:])]
     start, end = said[0][0], max(word_end for _, word_end in said)
     return Subtitle(id=block.id, text=request.text, show=request.show, note=request.note, lines=lines, recording=block.recording, start=start, end=end, at=start)
+
+
+def start_with_voice(subtitle: Subtitle, silences: Sequence[Interval]) -> Subtitle:
+    """Recognized words often begin in the pause before them, which would show a line too early."""
+    lines = [line.model_copy(update={"words": [(_first_sound(*line.words[0], silences), line.words[0][1]), *line.words[1:]]}) for line in subtitle.lines]
+    return subtitle.model_copy(update={"lines": lines})
+
+
+def _first_sound(start: float, end: float, silences: Sequence[Interval]) -> float:
+    """After the last sound of the word before it, which can reach into this one."""
+    pause = next((quiet for quiet in silences if quiet[1] > start), None)
+    if pause and pause[0] <= start + LEFTOVER_SECONDS and pause[1] <= end - HEARD_SECONDS:
+        return pause[1]
+    return start
 
 
 def _tidy(words: list[str]) -> str:

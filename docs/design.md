@@ -164,15 +164,16 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
 - **Sound effects** start with their block, right after some words of it, or a number of seconds later. The file name has
   to be in the library. Only the sound itself is placed, without the silence around it. When a file holds several sounds,
   `part` chooses one, otherwise the first one plays. The builder uses a second track only for overlaps and ends a sound with the last picture.
-- **Zooms** name a block or a range, and optionally the words or seconds they cover. `medium` makes the webcam 50% of the screen
-  wide and `large` 62.5%. `detail` names a box in percent of the picture, which then fills about 60% of the screen. `get_still` shows a moment with
-  rulers, or what a box would show. Each zoom gets a marker, and nothing else happens until `roughcut finish`.
+- **Zooms** name a block or a range, and optionally the words or seconds they cover. `large` makes the webcam 50% of the screen
+  wide, and `medium` is halfway between that and the whole picture. `detail` names a box in percent of the picture, which then fills about 60% of the screen.
+  `highlight` names a tight box around a line of text or an item: the rest gets darker and it comes to the middle, up to 70% of the screen wide.
+  `patch_plan` asks for a transition sound with every highlight. `get_still` shows a moment with rulers, or what a box would show. Each zoom gets a marker, and nothing else happens until `roughcut finish`.
 - **Music** names a file from the library, the first and the last block it plays under, and its loudness from -30 to -20 dB (usually -25).
   It can start or stop after certain words. `stop: cut` ends it abruptly, for a silence or a reaction. A piece ends when the next one starts,
   and the same file goes on where it stopped before. `patch_plan` warns when a file is shorter than the part it should play under.
   Like zooms, music is only a marker until `roughcut finish`.
 - **Subtitles** name a sentence, and optionally the words of it that are shown. `show` replaces words that were recognized wrong.
-  A line has at most 40 characters. A longer text is divided near its middle, at the end of a clause if there is one, and two lines are the limit.
+  A line has at most 36 characters. A longer text is divided near its middle, at the end of a clause if there is one, and two lines are the limit.
   The plan stores the time of every word. `patch_plan` warns when some of the words are cut or two subtitles overlap.
 - **Scripts** are one intro and any number of voiceovers, at most one per block. Their length is estimated from how fast
   the user speaks in the transcripts. A voiceover has room until the next words that are not cut or the next
@@ -207,9 +208,14 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
 6. Subtitles are Text+ titles on the new video track `Subtitles` above all others, so each one can still be changed. This opens the Edit page.
 7. What was carried out loses its marker in the copy, also when only a part was possible. The others are listed with the reason.
 
-- Zooms start and end as hard cuts. One that starts or ends within 0.3 s of a cut or another zoom goes up to it.
+- Zooms take 10 frames (at 60 fps) to get from the whole picture, or from the zoom right before them, to their place. They end as hard cuts.
+  A zoom that goes on over a cut does not start again. The clip has its final zoom in the Inspector, and a Fusion composition only makes the
+  movement, because Resolve scripts cannot set keyframes of the Edit page. The movement counts from the first frame, so it survives trimming.
+- The edges of a highlight are moved to the clearest straight edges near the given box, compared over all of its frames. When a number in the text
+  changes the width, the box follows. Where no edge is found, the given one stays.
+- A zoom that starts or ends within 0.3 s of a cut or another zoom goes up to it.
 - A zoom that starts during another one takes over until it ends, so medium, large and medium again is possible.
-- The webcam grows in proportion to the space around it, so it stays inside the picture in any corner or at any edge.
+- The webcam stays inside the picture in any corner or at any edge. The gaps above and below it are even, unless the picture would end there.
 - Not carried out: less than half a second of footage is left, the speed was changed, the clip has a Fusion effect, or the
   user has already changed its framing, such as zoom, position, crop, rotation or opacity. Keyframes from the Edit page cannot be read, so those zooms are not noticed.
 - The timeline needs the shape of the recordings, such as 16:9. This only matters for zooms.
@@ -219,11 +225,12 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
   Silence at both ends of a file is not used.
 - A file that goes on in the next piece becomes one clip. When another piece starts in the middle of a longer one, the longer one
   does not come back, and it is listed.
-- Music fades in over 0.5 s and out over 1 s. An abrupt stop takes 0.05 s, so it does not click.
+- Music fades in and out over 10 frames (at 60 fps). An abrupt stop takes 0.05 s, so it does not click.
 - Not carried out: less than two seconds are left, the file is gone or would need more than the 30 dB Resolve can add, or the user
   already has something on the music track there.
 - A music track the user has turned off is turned on again, and their own clips on it are turned off instead.
 - Files are not repeated. One that is too short ends early and is listed, but the same file starts again when its next part would not fit.
+- Subtitles pop in within 8 frames. They start when the voice does, because recognized words often begin in the pause before them.
 - Subtitles follow the mic. A line is shown from its first to its last word, for at least 0.7 s, and until the next line when that starts
   within 0.3 s. When footage is there twice, the first place where all words are heard in their order counts, for both lines.
 - A line is not carried out when one of its words is cut, when the words are more than 2 s apart now, or when less than 0.3 s are left to read it.

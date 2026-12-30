@@ -55,8 +55,8 @@ class Zoom(Record):
 
     id: str = Field(pattern=BLOCK_ID)
     to: str | None = Field(None, pattern=BLOCK_ID)
-    size: Literal["medium", "large", "detail"]  # of the webcam, or a detail of the game
-    box: Box | None = None  # detail: the part to show
+    size: Literal["medium", "large", "detail", "highlight"]  # of the webcam, or a part of the game
+    box: Box | None = None  # detail and highlight: the part to show
     text: str | None = None  # the words it covers, when it is not the whole block
     note: str = Field("", max_length=200)
     recording: str

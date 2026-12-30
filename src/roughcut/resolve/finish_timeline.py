@@ -11,12 +11,14 @@ from roughcut.errors import BuildError
 from roughcut.intervals import subtract
 from roughcut.plan.music import PlacedMusic, Tune, place_tunes
 from roughcut.plan.subtitles import PlacedSubtitle, place_subtitles
-from roughcut.plan.zooms import SHORTEST_SECONDS, Shown, View, ZoomedPart, zoomed_parts
+from roughcut.plan.zooms import FULL, SHORTEST_SECONDS, Highlight, Shown, View, ZoomedPart, zoomed_parts
+from roughcut.resolve.animate import Shares, ease_view, highlight
 from roughcut.resolve.project import back_up, free_name, open_project
 from roughcut.resolve.read_timeline import Piece, read_pieces
 from roughcut.resolve.sounds import add_sounds, known_clips
 from roughcut.resolve.subtitles import add_subtitles, check_font
 from roughcut.resolve.tracks import MUSIC_TRACK, ZOOM_TRACK
+from roughcut.schemas.base import Box
 from roughcut.schemas.edit_plan import Music, Subtitle, Zoom
 from roughcut.schemas.recording import Recording
 
@@ -55,7 +57,7 @@ def marker_keys(timeline) -> set[str]:
 
 
 def finish_timeline(
-    resolve, project_name: str, original, zooms: Sequence[tuple[Zoom, View]], recordings: list[Recording], backup_dir: Path,
+    resolve, project_name: str, original, zooms: Sequence[tuple[Zoom, View | Highlight]], recordings: list[Recording], backup_dir: Path,
     music: Sequence[Music] = (), tunes: Mapping[str, Tune] | None = None, subtitles: Sequence[Subtitle] = (),
 ) -> Finished:
     """Back up the project, copy the timeline and add the zooms, the music and the subtitles to the copy. If anything fails, the copy is removed again.
@@ -96,7 +98,7 @@ def finish_timeline(
             project.SetCurrentTimeline(original)
             project.GetMediaPool().DeleteTimelines([timeline])
         if parts:
-            _add_zooms(project.GetMediaPool(), timeline, parts, finished.pieces, {zoom.key: view for zoom, view in zooms}, size)
+            _add_zooms(project.GetMediaPool(), timeline, parts, finished.pieces, {zoom.key: view for zoom, view in zooms}, size, recordings)
         if placed:
             _add_music(project.GetMediaPool(), timeline, placed)
         if lines:
@@ -244,8 +246,9 @@ def _problem(piece: Piece) -> str | None:
     return None
 
 
-def _add_zooms(pool, timeline, parts: list[ZoomedPart], pieces: list[Piece], views: dict[str, View], size: tuple[int, int]) -> None:
-    origin = timeline.GetStartFrame()
+def _add_zooms(pool, timeline, parts: list[ZoomedPart], pieces: list[Piece], views: dict[str, View | Highlight], size: tuple[int, int], recordings: list[Recording]) -> None:
+    origin, rate = timeline.GetStartFrame(), float(timeline.GetSettings()["timelineFrameRate"])
+    sizes = {recording.id: (recording.width, recording.height) for recording in recordings}
     track = _free_track(timeline, max(pieces[part.footage.number].track for part in parts) + 1)
     items = [
         {
@@ -259,11 +262,21 @@ def _add_zooms(pool, timeline, parts: list[ZoomedPart], pieces: list[Piece], vie
     placed = timeline.GetItemListInTrack("video", track) or []
     if len(placed) != len(parts):
         raise BuildError(f"Resolve placed {len(placed)} of {len(parts)} zooms")
+    before = None
     for item, part in zip(placed, parts):
         at = f"{part.zoom.id} (frame {part.start})"
         if item.GetStart() != origin + part.start or abs(item.GetEnd() - origin - part.end) > 1 or item.GetSourceStartFrame() != part.source_start:
             raise BuildError(f"the zoom on {at} is not where it should be")
-        view = views[part.zoom.key]
+        # What is already zoomed goes on from there, also over a cut.
+        before = before if before and before.end == part.start else None
+        view, old = views[part.zoom.key], views[before.zoom.key] if before else FULL
+        is_new, before = not before or before.zoom.key != part.zoom.key, part
+        # The copy would otherwise lose the colors the user has set.
+        if not pieces[part.footage.number].item.CopyGrades([item]):
+            raise BuildError(f"Resolve did not copy the colors to the zoom on {at}")
+        if isinstance(view, Highlight):
+            highlight(item, _boxes(view, part), _shares(view.boxes[0][1]), view.factor, sizes[part.zoom.recording], rate, is_new)
+            continue
         wanted = {
             "ZoomX": view.factor, "ZoomY": view.factor,
             "Pan": (0.5 - view.center[0]) * (view.factor - 1) * size[0], "Tilt": (view.center[1] - 0.5) * (view.factor - 1) * size[1],
@@ -272,9 +285,19 @@ def _add_zooms(pool, timeline, parts: list[ZoomedPart], pieces: list[Piece], vie
         found = item.GetProperties() or {}
         if any(abs(found.get(name, 0.0) - value) > max(CLOSE, abs(value) * CLOSE) for name, value in wanted.items()):
             raise BuildError(f"Resolve did not zoom {at} as asked")
-        # The copy would otherwise lose the colors the user has set.
-        if not pieces[part.footage.number].item.CopyGrades([item]):
-            raise BuildError(f"Resolve did not copy the colors to the zoom on {at}")
+        if is_new:
+            ease_view(item, FULL if isinstance(old, Highlight) else old, view, rate)
+
+
+def _shares(box: Box) -> Shares:
+    return tuple(edge / 100 for edge in box)
+
+
+def _boxes(view: Highlight, part: ZoomedPart) -> list[tuple[int, Shares]]:
+    """The boxes as shares of the picture, with the frame of the clip from which each one counts."""
+    boxes = [(max(round(part.footage.frame(seconds)) - part.start, 0), _shares(box)) for seconds, box in view.boxes]
+    current = max((number for number, (first, _) in enumerate(boxes) if not first), default=0)
+    return [entry for entry in boxes[current:] if entry[0] < part.end - part.start or entry is boxes[current]]
 
 
 def _music_track(timeline) -> int | None:

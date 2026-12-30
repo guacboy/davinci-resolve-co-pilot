@@ -4,14 +4,15 @@ from collections.abc import Sequence
 
 from roughcut.errors import BuildError
 from roughcut.plan.subtitles import PlacedSubtitle
+from roughcut.resolve.animate import pop_in
 from roughcut.resolve.tracks import SUBTITLE_TRACK
 
 FONT, STYLE = "Open Sans", "Extrabold"
 # From the style guide: white with a thick black outline and a black shadow. Centered in the bottom half, close to where the viewer looks.
 LOOK = {
-    "Font": FONT, "Style": STYLE, "Size": 0.06, "Center": [0.5, 0.25],
+    "Font": FONT, "Style": STYLE, "Size": 0.08, "Center": [0.5, 0.25],
     "Red1": 1, "Green1": 1, "Blue1": 1,
-    "Enabled2": 1, "Thickness2": 0.2, "Red2": 0, "Green2": 0, "Blue2": 0,
+    "Enabled2": 1, "Thickness2": 0.1, "Red2": 0, "Green2": 0, "Blue2": 0,
     "Enabled3": 1, "Red3": 0, "Green3": 0, "Blue3": 0,
 }
 FAR_AWAY = "23:59:59:00"  # behind every clip. A title that is inserted between clips would push them apart.
@@ -35,6 +36,7 @@ def add_subtitles(resolve, timeline, lines: Sequence[PlacedSubtitle]) -> None:
         timeline.SetTrackLock(*place, False)
     if not timeline.AddTrack("video"):
         raise BuildError("Resolve did not add a track for the subtitles")
+    timeline_rate = float(timeline.GetSettings()["timelineFrameRate"])
     top, origin = timeline.GetTrackCount("video"), timeline.GetStartFrame()
     timeline.SetTrackName("video", top, SUBTITLE_TRACK)
     for line in lines:
@@ -46,11 +48,13 @@ def add_subtitles(resolve, timeline, lines: Sequence[PlacedSubtitle]) -> None:
         title.SetEnd(origin + line.end)
         if (title.GetStart(), title.GetEnd(), title.GetTrackTypeAndIndex()[1]) != (origin + line.start, origin + line.end, top):
             raise BuildError(f"the subtitle {line.text!r} is not where it should be")
-        text = next(iter(title.GetFusionCompByIndex(1).GetToolList(False, "TextPlus").values()))
+        composition = title.GetFusionCompByIndex(1)
+        text = next(iter(composition.GetToolList(False, "TextPlus").values()))
         for name, value in ({"StyledText": line.text} | LOOK).items():
             text.SetInput(name, value)
         if (text.GetInput("StyledText"), text.GetInput("Style")) != (line.text, STYLE):
             raise BuildError(f"Resolve did not write the subtitle {line.text!r}")
+        pop_in(composition, text, LOOK["Center"], timeline_rate)
     for place in locked:
         timeline.SetTrackLock(*place, True)
     timeline.SetCurrentTimecode(timeline.GetStartTimecode())

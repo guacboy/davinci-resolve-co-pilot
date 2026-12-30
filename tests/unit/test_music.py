@@ -83,12 +83,12 @@ def test_sounds_the_user_has_placed(music, taken, placed, refused, shortened):
 
 
 @pytest.mark.parametrize(("second", "fades", "offset"), [
-    pytest.param(play("a", 30, 40), [(30, 0), (0, 60)], 1200, id="same file goes on"),
-    pytest.param(play("a", 30, 40, file_start=20.0), [(30, 0), (0, 60)], 1200, id="explicit start at the same place"),
-    pytest.param(play("a", 30, 40, file_start=50.0), [(30, 60), (30, 60)], 3000, id="another part of the file"),
-    pytest.param(play("a", 30, 40, level=-20.0), [(30, 60), (30, 60)], 1200, id="another level"),
-    pytest.param(play("b", 30, 40), [(30, 60), (30, 60)], 0, id="another file"),
-    pytest.param(play("a", 30, 40, stop="cut"), [(30, 0), (0, 3)], 1200, id="abrupt stop at the end"),
+    pytest.param(play("a", 30, 40), [(10, 0), (0, 10)], 1200, id="same file goes on"),
+    pytest.param(play("a", 30, 40, file_start=20.0), [(10, 0), (0, 10)], 1200, id="explicit start at the same place"),
+    pytest.param(play("a", 30, 40, file_start=50.0), [(10, 10), (10, 10)], 3000, id="another part of the file"),
+    pytest.param(play("a", 30, 40, level=-20.0), [(10, 10), (10, 10)], 1200, id="another level"),
+    pytest.param(play("b", 30, 40), [(10, 10), (10, 10)], 0, id="another file"),
+    pytest.param(play("a", 30, 40, stop="cut"), [(10, 0), (0, 3)], 1200, id="abrupt stop at the end"),
 ])
 def test_only_a_file_that_goes_on_has_no_fade(second, fades, offset):
     found, _, _ = place([play("a", 10, 30), second])

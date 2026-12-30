@@ -21,7 +21,8 @@ SHORTEST_SECONDS = 2.0  # less than this is not heard as music
 NEAR_SECONDS = 0.3  # a piece that ends this close to the next one goes on until it starts
 AWAY_SECONDS = 30.0  # footage this far from the rest was moved away. Less can be something the user added in between.
 MOST_GAIN = 30.0  # dB, the highest volume Resolve accepts
-FADE_IN, FADE_OUT, CUT_OUT = 0.5, 1.0, 0.05  # seconds. Without the last one, an abrupt stop would click.
+FADE_SECONDS, CUT_SECONDS = 1 / 6, 0.05  # 10 frames at 60 fps. Without the second one, an abrupt stop would click.
+MISSING_SECONDS = 1.0  # less is not worth a remark when a file ends too early
 
 
 class MusicRequest(Record):
@@ -97,7 +98,7 @@ def music_problems(music: Sequence[Music], layout: Layout, library: Mapping[str,
     for number, (start, end, item) in enumerate(ranges):
         seconds = min([end, *(later for later, _, _ in ranges[number + 1:number + 2])]) - start
         lasts = library[item.file] - (item.file_start or 0.0)
-        if seconds > lasts + FADE_OUT:
+        if seconds > lasts + MISSING_SECONDS:
             problems.append(f"{item.id}: {item.file} only lasts {lasts:.0f} s from there, but should play for {seconds:.0f} s. Stop it earlier, or let another piece take over")
     return problems
 
@@ -152,7 +153,7 @@ def place_tunes(
         if item.file_start is None and last - offset < finish - begin:
             offset = first  # the rest is too short, so it starts again
         length = min(finish - begin, last - offset)
-        if finish - begin - length > FADE_OUT * rate:
+        if finish - begin - length > MISSING_SECONDS * rate:
             remarks[item.key].append(f"the file ends {float((finish - begin - length) / rate):.0f} s too early")
         partial += [(item, remark) for remark in remarks[item.key]]
         before = placed[-1] if placed else None
@@ -165,7 +166,7 @@ def place_tunes(
         stopped[item.file] = offset + length
         placed.append(PlacedMusic(
             item, PlacedSound(tune.path, 0, begin, length, is_shortened=True, offset=offset), gain=round(item.level - tune.level, 1),
-            fade_in=0 if goes_on else round(FADE_IN * rate), fade_out=round((FADE_OUT if item.stop == "fade" else CUT_OUT) * rate),
+            fade_in=0 if goes_on else round(FADE_SECONDS * rate), fade_out=round((FADE_SECONDS if item.stop == "fade" else CUT_SECONDS) * rate),
         ))
     return placed, skipped, partial
 

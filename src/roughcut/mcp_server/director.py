@@ -14,6 +14,7 @@ from roughcut.config import load_config, load_project, check_folders
 from roughcut.diff.additions import report_lines
 from roughcut.errors import ConfigError, PlanError, RoughcutError
 from roughcut.intervals import Interval, overlap
+from roughcut.media.edges import fit_box
 from roughcut.media.frames import COLUMNS, ROWS, Moment, Sheet, make_sheet, make_still
 from roughcut.plan.blocks import Block, in_chapter, segments_version
 from roughcut.plan.layout import TOUCHING, Layout
@@ -25,7 +26,7 @@ from roughcut.plan.speech import LONGEST_PAUSE_SECONDS, BrokenSpeech, Voice, bro
 from roughcut.plan.store import latest_version, save_new_version
 from roughcut.plan.subtitles import read_subtitles, subtitle_problems
 from roughcut.plan.validate import validate_plan
-from roughcut.plan.zooms import detail_view, read_zooms
+from roughcut.plan.zooms import detail_view, highlight_problems, read_zooms
 from roughcut.planners.silence_baseline import MIN_CUT_SECONDS
 from roughcut.profiler.policy import policy_path, target_path
 from roughcut.schemas.base import Box
@@ -46,6 +47,7 @@ MOST_NOTES, LONGEST_NOTE = 10, 300
 MOST_PROBLEMS = 30
 MOST_PARTS = 4  # sounds of one file whose length is shown
 VOICEOVER_GAP, MOST_GAPS = 5.0, 5  # seconds, and how many cut gaps are named
+FIT_SECONDS = 0.2  # of the recording in which the edges of a highlight are looked for
 HARDLY_KEPT = 0.5  # seconds of a gap that are not worth a line
 LEAST_APART = 1.0  # seconds between two frames
 DIRECTED = ("edits", "markers", "sfx", "zooms", "music", "subtitles", "intro", "voiceovers", "notes")  # what a patch can change in a plan
@@ -173,12 +175,12 @@ class Director:
             f"Below each: time in {recording_id} and block ID (starts with {recording_id}_)"
         ))
 
-    def _get_still(self, video: Video, id: str, seconds: float = 0.0, box: list[float] | None = None) -> Sheet:
+    def _get_still(self, video: Video, id: str, seconds: float = 0.0, box: list[float] | None = None, highlight: bool = False) -> Sheet:
         index = video.load_index()
         version, plan, footage = _current_plan(video, index)
         try:
             block = find_block(id, footage)
-            shown = detail_view(TypeAdapter(Box).validate_python(box)).shown if box is not None else None
+            box = TypeAdapter(Box).validate_python(box) if box is not None else None
         except ValidationError as error:
             raise PlanError(f"box: {error.errors()[0]['msg']}") from error
         except ValueError as error:
@@ -186,11 +188,16 @@ class Director:
         at = block.anchor + seconds
         if not 0 <= seconds or at >= block.end:
             raise PlanError(f"seconds goes past the end of the block, which is {block.end - block.anchor:.1f} s long")
-        path = next(item.recording.path for item in index.recordings if item.recording.id == block.recording)
-        what = "What the viewer sees with this box" if shown else "The rulers count in percent of the picture, for the box of a detail zoom"
+        recording = next(item.recording for item in index.recordings if item.recording.id == block.recording)
+        shown, what = None, "The rulers count in percent of the picture, for the box of a detail zoom or a highlight"
+        if box and highlight:
+            left, top, right, bottom = (edge / 100 for edge in fit_box(recording, at, min(at + FIT_SECONDS, recording.duration), box)[0][1])
+            shown, what = (left, top, right - left, bottom - top), "What a highlight brings to the middle, with the box moved to the edges that were found"
+        elif box:
+            shown, what = detail_view(box).shown, "What the viewer sees with this box"
         is_cut = Layout(plan.keep).position(block.recording, at) is None
         cut = f". Plan version {version} cuts this moment" if is_cut else ""
-        return make_still(path, at, f"{id} after {seconds:.1f} s, {clock(at)} in {block.recording}{cut}. {what}", shown)
+        return make_still(recording.path, at, f"{id} after {seconds:.1f} s, {clock(at)} in {block.recording}{cut}. {what}", shown)
 
     def _read_cut(self, video: Video, start_at: str | None = None) -> str:
         index = video.load_index()
@@ -329,7 +336,7 @@ class Director:
             if changed.keep != plan.keep:
                 lines.append("the cut changed: check it with read_cut before you build it")
             problems += validate_plan(changed, changed.recordings, library)
-            problems += music_problems(changed.music, layout, pieces) + subtitle_problems(changed.subtitles, changed.keep)
+            problems += music_problems(changed.music, layout, pieces) + subtitle_problems(changed.subtitles, changed.keep) + highlight_problems(changed.zooms, changed.sfx)
             problems += [item.problem for item in broken_speech(changed.keep, footage.blocks, voices)]
         if plan.planner.name == PLANNER and plan.planner.model != changed.planner.model:
             lines.append(f"warning: version {current} was made by {plan.planner.model}, plans of two models cannot be compared fairly")
@@ -345,7 +352,7 @@ class Director:
         video.load_plan(latest_version(video.plans), [item.recording for item in index.recordings])
         answer = f"version {version} is valid: {_result(plan, video)}, {len(plan.markers)} markers, {len(plan.sfx)} sound effects, {len(plan.zooms)} zooms, {len(plan.music)} pieces of music, {len(plan.subtitles)} subtitles"
         broken = broken_speech(plan.keep, footage.blocks, video.voices(index))
-        doubtful = (music_problems(plan.music, Layout(plan.keep), _music_lengths(video)) if plan.music else []) + subtitle_problems(plan.subtitles, plan.keep)
+        doubtful = (music_problems(plan.music, Layout(plan.keep), _music_lengths(video)) if plan.music else []) + subtitle_problems(plan.subtitles, plan.keep) + highlight_problems(plan.zooms, plan.sfx)
         return "\n".join([answer, *doubtful[:MOST_PROBLEMS], *(["but the user will hear these cuts:"] if broken else []), *(item.problem for item in broken[:MOST_PROBLEMS])])
 
     def _build_timeline(self, video: Video) -> str:

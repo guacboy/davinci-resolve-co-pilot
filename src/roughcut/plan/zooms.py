@@ -9,21 +9,24 @@ from pydantic import Field
 from roughcut.intervals import Interval, subtract
 from roughcut.plan.patch import Footage, find_block, find_words, read_entries
 from roughcut.schemas.base import Box, Record
-from roughcut.schemas.edit_plan import Zoom
+from roughcut.schemas.edit_plan import Sfx, Zoom
 
-WEBCAM_WIDTHS = {"medium": 0.5, "large": 0.625}  # share of the screen, the sizes in the style guide
+LARGE_WEBCAM = 0.5  # share of the screen's width
+MEDIUM_SHARE = 0.5  # of the way from the whole picture to a large webcam
 TALLEST_WEBCAM = 0.95  # share of the screen, so its top and bottom stay visible
 DETAIL_SHARE = 0.6  # of the screen that a detail fills
+HIGHLIGHT_WIDTH, HIGHLIGHT_HEIGHT = 0.7, 0.5  # share of the screen that a highlight fills at most
 SMALLEST_FACTOR, LARGEST_FACTOR = 1.1, 4.0  # less is hardly seen, more is only blur
 SHORTEST_SECONDS = 0.5  # a shorter zoom is a flash
+EASE_SECONDS = 1 / 6  # a zoom takes this long to get to its place, 10 frames at 60 fps
 NEAR_SECONDS = 0.3  # a zoom that begins or ends this close to a cut or to another zoom goes up to it
 
 
 class ZoomRequest(Record):
     id: str = Field(description="block ID, like rec01_seg_0012")
     to: str | None = Field(None, description="last block ID, to zoom from id to here. Without it, only the block id")
-    size: str = Field(description="medium or large for the webcam, detail for a part of the game", pattern="^(medium|large|detail)$")
-    box: Box | None = Field(None, description="detail only: left, top, right and bottom edge of the part to show, in percent of the picture. Check it with get_still first")
+    size: str = Field(description="medium or large for the webcam, detail for a part of the game, highlight for one line of text or one item", pattern="^(medium|large|detail|highlight)$")
+    box: Box | None = Field(None, description="detail and highlight only: left, top, right and bottom edge of the part to show, in percent of the picture. For a highlight as tight as possible. Check it with get_still first")
     text: str | None = Field(None, description="words of the sentence that are zoomed, copied exactly. Without it, all of the block")
     start: float = Field(0.0, ge=0, description="start this many seconds into the block, instead of text")
     seconds: float | None = Field(None, gt=0, description="length, instead of text. Without it, to the end of the block")
@@ -42,6 +45,20 @@ class View:
         """Left, top, width and height of the part that fills the screen."""
         size = 1 / self.factor
         return self.center[0] * (1 - size), self.center[1] * (1 - size), size, size
+
+
+FULL = View(1.0, (0.5, 0.5))  # the whole picture
+
+
+@dataclass(frozen=True)
+class Highlight:
+    """The rest of the picture gets darker, and the box comes to the middle of the screen."""
+
+    boxes: tuple[tuple[float, Box], ...]  # from which second of the recording each one counts. Numbers in a text can change its width
+
+    @property
+    def factor(self) -> float:
+        return highlight_factor(self.boxes[0][1])
 
 
 def read_zooms(entries: list, footage: Footage) -> tuple[list[Zoom], list[str]]:
@@ -74,9 +91,11 @@ def _zoom(request: ZoomRequest, footage: Footage) -> Zoom:
         end = end if request.seconds is None else min(start + request.seconds, block.end)
     if end - start < SHORTEST_SECONDS:
         raise ValueError(f"the zoom would last {end - start:.1f} s, but it needs at least {SHORTEST_SECONDS} s. Cover more words, or add to or seconds")
-    if (request.box is None) == (request.size == "detail"):
-        raise ValueError("size detail needs a box" if request.box is None else "box only works with size detail")
-    if request.box and detail_view(request.box).factor < SMALLEST_FACTOR:
+    if (request.box is None) == (request.size in ("detail", "highlight")):
+        raise ValueError(f"size {request.size} needs a box" if request.box is None else "box only works with size detail or highlight")
+    if request.size == "highlight" and highlight_factor(request.box) < SMALLEST_FACTOR:
+        raise ValueError("the box is too large for a highlight, choose one line or one item, or use detail")
+    if request.size == "detail" and detail_view(request.box).factor < SMALLEST_FACTOR:
         raise ValueError(f"the box is so large that nothing is zoomed, make it smaller than {DETAIL_SHARE / SMALLEST_FACTOR:.0%} of the width and height")
     return Zoom(
         id=block.id, to=request.to, size=request.size, box=request.box, text=request.text, note=request.note,
@@ -84,15 +103,31 @@ def _zoom(request: ZoomRequest, footage: Footage) -> Zoom:
     )
 
 
+def highlight_problems(zooms: Iterable[Zoom], sfx: Iterable[Sfx]) -> list[str]:
+    """The user wants a transition sound with every highlight."""
+    sounds = [(sound.recording, sound.at) for sound in sfx]
+    return [
+        f"{zoom.id}: its highlight has no sound. Add a short transition sound that starts with it"
+        for zoom in zooms if zoom.size == "highlight" and not any(name == zoom.recording and abs(at - zoom.at) <= NEAR_SECONDS for name, at in sounds)
+    ]
+
+
 def webcam_view(box: Box, size: str) -> View | None:
-    """The webcam grows without leaving the picture, from any corner or edge. None when it is already that large."""
+    """The webcam grows without leaving the picture, with even gaps above and below it where possible. None when it is already that large."""
     left, top, right, bottom = (edge / 100 for edge in box)
     width, height = right - left, bottom - top
-    factor = min(WEBCAM_WIDTHS[size] / width, TALLEST_WEBCAM / height)
+    factor = min(LARGE_WEBCAM / width, TALLEST_WEBCAM / height)
+    if size == "medium":
+        factor = 1 + (factor - 1) * MEDIUM_SHARE
     if factor < SMALLEST_FACTOR:
         return None
     # This point divides the space beside the webcam and the webcam itself in the same proportion.
-    return View(factor, (left / (1 - width), top / (1 - height)))
+    return View(factor, (left / (1 - width), _centered(top, bottom, factor)))
+
+
+def _centered(low: float, high: float, factor: float) -> float:
+    """The point that stays in place when this part moves to the middle of the screen, as far as the edge of the picture allows."""
+    return min(max(((low + high) / 2 * factor - 0.5) / (factor - 1), 0.0), 1.0)
 
 
 def detail_view(box: Box) -> View:
@@ -101,9 +136,12 @@ def detail_view(box: Box) -> View:
     factor = min(DETAIL_SHARE / max(right - left, bottom - top), LARGEST_FACTOR)
     if factor <= 1:
         return View(1.0, (0.5, 0.5))
-    centers = (((low + high) / 2 * factor - 0.5) / (factor - 1) for low, high in ((left, right), (top, bottom)))
-    x, y = (min(max(center, 0.0), 1.0) for center in centers)
-    return View(factor, (x, y))
+    return View(factor, (_centered(left, right, factor), _centered(top, bottom, factor)))
+
+
+def highlight_factor(box: Box) -> float:
+    left, top, right, bottom = (edge / 100 for edge in box)
+    return min(HIGHLIGHT_WIDTH / (right - left), HIGHLIGHT_HEIGHT / (bottom - top), LARGEST_FACTOR)
 
 
 @dataclass(frozen=True)

@@ -15,7 +15,7 @@ from roughcut.plan.subtitles import place_subtitles
 from roughcut.plan.zooms import Shown
 from roughcut.schemas.edit_plan import Subtitle, SubtitleLine
 
-LONG = "I really thought that we had them there, but then the whole tower fell down"  # 75 characters
+LONG = "I really thought we had them there, but then the whole tower fell down"  # 70 characters
 
 
 def write(*lines: list[tuple[float, float]], recording: str = "rec01") -> Subtitle:
@@ -170,9 +170,9 @@ def lines_of(tmp_path, new_recording, said: str, **more) -> tuple[str, list[tupl
     pytest.param("And then...", {}, [("and then...", 2)], id="dots stay"),
     pytest.param("And then\u2026", {}, [("and then\u2026", 2)], id="dots as one character stay"),
     pytest.param("Then it explodes, right there.", {"text": "Then it explodes"}, [("then it explodes", 3)], id="words with a comma behind"),
-    pytest.param(f"{'a' * 19} {'b' * 20}.", {}, [(f"{'a' * 19} {'b' * 20}", 2)], id="40 characters without the full stop"),
-    pytest.param(f"{'a' * 20} {'b' * 20}", {}, [("a" * 20, 1), ("b" * 20, 1)], id="41 characters"),
-    pytest.param(LONG, {}, [("i really thought that we had them there", 8), ("but then the whole tower fell down", 7)], id="divided at the comma"),
+    pytest.param(f"{'a' * 17} {'b' * 18}.", {}, [(f"{'a' * 17} {'b' * 18}", 2)], id="36 characters without the full stop"),
+    pytest.param(f"{'a' * 18} {'b' * 18}", {}, [("a" * 18, 1), ("b" * 18, 1)], id="37 characters"),
+    pytest.param(LONG, {}, [("i really thought we had them there", 7), ("but then the whole tower fell down", 7)], id="divided at the comma"),
     pytest.param("Then it explode.", {"show": "then it explodes"}, [("then it explodes", 3)], id="corrected"),
     pytest.param("Boom.", {"show": "\U0001f4a5 b\u00f6\u00f6m \u05e9\u05dc\u05d5\u05dd"}, [("\U0001f4a5 b\u00f6\u00f6m \u05e9\u05dc\u05d5\u05dd", 1)], id="emoji and other alphabets"),
     pytest.param("One two three four.", {"show": "a b\n\t c"}, [("a b c", 4)], id="line break and tab"),

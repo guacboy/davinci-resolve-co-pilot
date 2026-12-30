@@ -99,11 +99,12 @@ def moved(box: list[float], view) -> list[float]:
 
 
 @pytest.mark.parametrize(("box", "medium", "large"), [
-    ([75, 75, 100, 100], [50, 50, 100, 100], [37.5, 37.5, 100, 100]),
-    ([0, 0, 25, 25], [0, 0, 50, 50], [0, 0, 62.5, 62.5]),
-    ([37.5, 75, 62.5, 100], [25, 50, 75, 100], [18.75, 37.5, 81.25, 100]),
-    ([40, 40, 60, 60], [25, 25, 75, 75], [18.75, 18.75, 81.25, 81.25]),
-    ([90, 5, 100, 55], [81, 0.5, 100, 95.5], [81, 0.5, 100, 95.5]),  # tall, so its height is the limit
+    ([75, 75, 100, 100], [62.5, 62.5, 100, 100], [50, 50, 100, 100]),
+    ([0, 0, 25, 25], [0, 0, 37.5, 37.5], [0, 0, 50, 50]),
+    ([37.5, 75, 62.5, 100], [31.25, 62.5, 68.75, 100], [25, 50, 75, 100]),
+    ([40, 40, 60, 60], [32.5, 32.5, 67.5, 67.5], [25, 25, 75, 75]),
+    ([75, 30, 100, 55], [62.5, 31.25, 100, 68.75], [50, 25, 100, 75]),  # beside the middle, the gaps get even
+    ([90, 5, 100, 55], [85.5, 7.25, 100, 79.75], [81, 2.5, 100, 97.5]),  # tall, so its height is the limit
 ])
 def test_webcam_grows_inside_the_picture(box, medium, large):
     sizes = [moved(box, webcam_view(box, size)) for size in ("medium", "large")]
@@ -170,6 +171,9 @@ def test_director_places_a_zoom_with_its_marker(desk):
     ({"id": SECOND, "size": "large", "to": "rec02_seg_0001"}, "same recording"),
     ({"id": "rec01_gap_0001", "size": "large", "text": "it"}, "a gap has no words"),
     ({"id": "rec01_seg_0099", "size": "large"}, "rec01_seg_0099"),
+    ({"id": SECOND, "size": "highlight"}, "size highlight needs a box"),
+    ({"id": SECOND, "size": "highlight", "box": [10, 10, 80, 14]}, "too large for a highlight"),
+    ({"id": SECOND, "size": "highlight", "box": [10, 10, 20, 60]}, "too large for a highlight"),
     ("large", "zooms[0]"),
 ])
 def test_wrong_zoom_is_named_and_the_others_count(desk, entry, message):
@@ -184,6 +188,15 @@ def test_other_quotes_and_case_still_find_the_words(tmp_path, new_recording):
     desk.ask("get_chunk_index")
     desk.patch(1, zooms=[{"id": FIRST, "size": "large", "text": "CAN'T believe"}])
     assert [(item.start, item.end) for item in desk.plan(2).zooms] == [(1.4, 2.1)]
+
+
+def test_highlight_needs_a_sound_that_starts_with_it(desk):
+    desk.add_sounds(whoosh=0.5)
+    wanted = [{"id": SECOND, "size": "highlight", "box": [0, 40, 25, 43]}]
+    sound = {"id": SECOND, "file": "whoosh.wav", "reason": "transition"}
+    assert "its highlight has no sound" in desk.patch(1, zooms=wanted, sfx=[sound | {"seconds": 0.5}])
+    assert "its highlight has no sound" not in desk.patch(2, sfx=[sound], remove_sfx=[SECOND])
+    assert desk.plan(3).zooms[0].box == [0, 40, 25, 43]
 
 
 def test_cutting_a_zoomed_block_later_is_reported(desk):

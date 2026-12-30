@@ -108,7 +108,7 @@ Scripts to record are red markers in the timeline and in `workspace/<video_id>/v
 recordings in the `voiceover_dir` of the video, so `roughcut diff` can compare them with the scripts.
 
 **Add the zooms, the music and the subtitles.** Claude also writes down exact zooms: which words they cover, and whether they show your webcam (medium or
-large) or a detail of the game. For music, it names the file, where it starts and stops, and how loud it is. For subtitles, it names
+large), a detail of the game, or a highlight: one line of text or item that comes to the middle while the rest gets darker. For music, it names the file, where it starts and stops, and how loud it is. For subtitles, it names
 the words. These are pink, purple and cream markers at first. Adjust the cut and delete the markers of what you do not want.
 Then save, leave your timeline open in Resolve and run:
 
@@ -117,7 +117,7 @@ roughcut finish projects/my-video.yaml
 ```
 
 This adds a new timeline with "finished" in its name and leaves yours as it is. The zooms sit on their own video track,
-below your pictures and titles. They follow the footage, also when you have moved it. Zooms that cannot be added are listed with the reason and
+below your pictures and titles. Each one eases in, and you can still change its size in the Inspector. They follow the footage, also when you have moved it. Zooms that cannot be added are listed with the reason and
 keep their marker, for example when their footage is cut or when you have already zoomed there. The first time, the command looks for your
 webcam, saves a picture with a box around it and prints the line to add to the settings file of the video.
 
@@ -125,7 +125,7 @@ The music goes on the Music track and follows the footage too. It is never place
 are between -30 and -20 dB, and you can change the volume of each clip as usual. Claude chooses by file name, folder and tag, because it cannot hear your music.
 
 Subtitles are for single lines, such as punchlines, and not for everything you say. They are normal Text+ titles on the track Subtitles, in white
-Open Sans ExtraBold with a black outline, so you can correct a word in the Inspector. Install the font
+Open Sans ExtraBold with a black outline that pop in when you start to speak, so you can correct a word in the Inspector. Install the font
 [Open Sans](https://fonts.google.com/specimen/Open+Sans) before you use them. A line whose words you have cut is left out and listed.
 
 Every change is saved as a new plan version in `workspace/<video_id>/plans/`. To start over from the plain draft, run

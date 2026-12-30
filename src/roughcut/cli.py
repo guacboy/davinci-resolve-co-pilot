@@ -12,19 +12,23 @@ from roughcut.diff.classify import folder_kinds
 from roughcut.diff.final_cut import make_final_cut
 from roughcut.diff.report import compare
 from roughcut.diff.voiceovers import find_takes
-from roughcut.errors import ConfigError, PlanError, ProfileError, RoughcutError, TrainingError
+from roughcut.errors import ConfigError, OpenQuestion, PlanError, ProfileError, RecordingError, RoughcutError, TrainingError
 from roughcut.evaluation.evaluate import evaluate_videos, table
 from roughcut.ingest.chapters import chapter_text, make_chapters
 from roughcut.ingest.index import index_recording
+from roughcut.ingest.levels import mic_levels
+from roughcut.ingest.loudness import find_silences
 from roughcut.ingest.summaries import add_summaries
 from roughcut.ingest.transcribe import Transcriber
+from roughcut.media.edges import fit_box
 from roughcut.media.music import measure_tune
 from roughcut.media.probe import layout_warnings, probe_recording
 from roughcut.media.recordings import find_recordings, list_recordings, list_videos
 from roughcut.plan.music import Tune
 from roughcut.plan.store import latest_version, plan_in_name, save_new_version
+from roughcut.plan.subtitles import start_with_voice
 from roughcut.plan.validate import validate_plan
-from roughcut.plan.zooms import detail_view, webcam_view
+from roughcut.plan.zooms import Highlight, View, detail_view, webcam_view
 from roughcut.planners.local_planner import NAME as LOCAL
 from roughcut.planners.local_planner import ask_about
 from roughcut.planners.local_planner import make_plan as make_local_plan
@@ -34,6 +38,7 @@ from roughcut.profiler.policy import target_path, update_policy
 from roughcut.resolve.bridge import connect
 from roughcut.resolve.finish_timeline import edited_timeline, finish_timeline, marker_keys
 from roughcut.resolve.read_timeline import read_timeline
+from roughcut.schemas.base import Box
 from roughcut.schemas.chunk_index import Chapter, ChunkIndex, RecordingIndex
 from roughcut.schemas.edit_plan import EditPlan, Music, Subtitle, Zoom
 from roughcut.schemas.evaluation import PlannerResult
@@ -129,12 +134,12 @@ def finish(video: Video, plan_path: Path | None = None) -> None:
         return
     wanted, music, subtitles = left.values()
     webcam = video.project.webcam
-    if not webcam and any(zoom.size != "detail" for zoom in wanted):
-        raise ConfigError(_webcam_question(video, recordings))
-    views = [(zoom, detail_view(zoom.box) if zoom.size == "detail" else webcam_view(webcam, zoom.size)) for zoom in wanted]
+    if not webcam and any(zoom.box is None for zoom in wanted):
+        raise OpenQuestion(_webcam_question(video, recordings))
+    views = [(zoom, _view(zoom, webcam, recordings)) for zoom in wanted]
     finished = finish_timeline(
         resolve, video.project.resolve_project_name, timeline, [(zoom, view) for zoom, view in views if view],
-        recordings, video.workspace / "backups", music, _tunes(video, music), subtitles,
+        recordings, video.workspace / "backups", music, _tunes(video, music), _heard(video, subtitles, recordings),
     )
     if finished.timeline:
         print(f"made the timeline {finished.timeline} with {finished.zooms} zooms, {finished.music} pieces of music and {finished.subtitles} subtitles. {timeline.GetName()} is unchanged")
@@ -156,6 +161,27 @@ def _note_line(note: Zoom | Music | Subtitle) -> str:
     return f"{what} on {note.id} ({note.recording} {clock(note.start)})"
 
 
+def _view(zoom: Zoom, webcam: Box | None, recordings: list[Recording]) -> View | Highlight | None:
+    if zoom.size == "detail":
+        return detail_view(zoom.box)
+    if zoom.size == "highlight":
+        print(f"looking for the edges of the highlight on {zoom.id}", flush=True)
+        recording = next(item for item in recordings if item.id == zoom.recording)
+        return Highlight(fit_box(recording, zoom.start, zoom.end, zoom.box))
+    return webcam_view(webcam, zoom.size)
+
+
+def _heard(video: Video, subtitles: list[Subtitle], recordings: list[Recording]) -> list[Subtitle]:
+    """The subtitles, starting when the voice does."""
+    spoken = {item.recording for item in subtitles}
+    silences = {}
+    for recording in recordings:
+        if recording.id in spoken:
+            with suppress(RecordingError):  # without a mic that can be read, the words decide
+                silences[recording.id] = find_silences(mic_levels(recording, video.workspace), video.config.dead_air.mic_silence_db)
+    return [start_with_voice(item, silences.get(item.recording, [])) for item in subtitles]
+
+
 def _tunes(video: Video, music: list[Music]) -> dict[str, Tune]:
     """The files that are there and can be heard."""
     folder, files = video.config.library.music_dir, {item.file for item in music}
@@ -172,12 +198,16 @@ def _webcam_question(video: Video, recordings: list[Recording]) -> str:
         box = find_webcam(recordings)
     if not box or not draw_webcam(recordings, box, picture):
         return (
-            "the webcam was not found. Add its place to the settings file of the video, in percent of the picture "
-            "(left, top, right, bottom), such as\nwebcam: [75, 75, 100, 100]"
+            "One question before the zooms can be added: where is your webcam? The webcam was not found in the recordings.\n"
+            "Add a line like this to the settings file of the video (the .yaml file in your command), then run finish again. The numbers are the left, top, right and bottom edge in percent of the picture:\n"
+            "webcam: [75, 75, 100, 100]"
         )
     return (
-        f"check the yellow box in {picture}. If it fits your webcam, add this line to the settings file of the video and run finish again. "
-        f"If not, change the numbers (left, top, right, bottom in percent):\nwebcam: {box}"
+        "One question before the zooms can be added: is this your webcam?\n"
+        f"Look at the yellow box in {picture}\n"
+        "If it fits, add this line to the settings file of the video (the .yaml file in your command) and run finish again. You only do this once per video:\n"
+        f"webcam: {box}\n"
+        "If it does not fit, change the numbers first. They are the left, top, right and bottom edge in percent of the picture."
     )
 
 
@@ -422,6 +452,9 @@ def main(arguments: list[str] | None = None) -> int:
             COMMANDS[options.command](video, options.plan)
         else:
             COMMANDS[options.command](video)
+    except OpenQuestion as question:
+        print(question)
+        return 1
     except RoughcutError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

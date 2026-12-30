@@ -30,12 +30,54 @@ PLAIN = {
 CORNER = View(2.0, (1.0, 1.0))
 
 
+class Tool:
+    """A Fusion tool that remembers what was set."""
+
+    def __init__(self, kind: str):
+        self.kind, self.inputs, self.sources, self.moving = kind, {}, {}, {}
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return Movement(self, name)
+
+    def SetInput(self, name, value):
+        self.inputs[name] = value
+
+    def GetInput(self, name):
+        return self.inputs.get(name)
+
+    def ConnectInput(self, name, source):
+        self.sources[name] = source
+        return True
+
+
+class Movement:
+    def __init__(self, tool: Tool, name: str):
+        self.tool, self.name = tool, name
+
+    def SetExpression(self, expression):
+        self.tool.moving[self.name] = expression
+
+
+class Composition:
+    def __init__(self, *kinds: str):
+        self.tools = [Tool(kind) for kind in kinds]
+
+    def AddTool(self, kind):
+        self.tools.append(Tool(kind))
+        return self.tools[-1]
+
+    def GetToolList(self, _selected, kind):
+        return dict(enumerate((tool for tool in self.tools if tool.kind == kind), start=1))
+
+
 class Item(FakeItem):
     """An item with a picture that can be moved and colored, or with a sound that can fade."""
 
     def __init__(self, *place, fusion: int = 0, color: str = "user", **what):
         self.properties = PLAIN | what.pop("properties", {})
-        self.fusion, self.color, self.fades = fusion, color, None
+        self.fusion, self.color, self.fades, self.composition = fusion, color, None, None
         super().__init__(*place, **what)
 
     def GetProperties(self):
@@ -47,6 +89,10 @@ class Item(FakeItem):
 
     def GetFusionCompCount(self):
         return self.fusion
+
+    def AddFusionComp(self):
+        self.fusion, self.composition = self.fusion + 1, Composition("MediaIn", "MediaOut")
+        return self.composition
 
     def SetClipEnabled(self, enabled):
         self.enabled = enabled
@@ -63,11 +109,12 @@ class Item(FakeItem):
 
 
 class Title(Item):
-    """A Text+ title. It is its own Fusion composition and text tool."""
+    """A Text+ title."""
 
     def __init__(self, timeline, start: int):
         super().__init__(start, start + 300, kind="title")
-        self.timeline, self.inputs = timeline, {}
+        self.timeline, self.composition = timeline, Composition("TextPlus", "MediaOut")
+        self.inputs = self.composition.tools[0].inputs
 
     def SetPosition(self, target):
         tracks, length = self.timeline.tracks["video"], self.end - self.start
@@ -86,16 +133,7 @@ class Title(Item):
         return ["video", next(number for number, items in self.timeline.tracks["video"].items() if self in items)]
 
     def GetFusionCompByIndex(self, _number):
-        return self
-
-    def GetToolList(self, _selected, _kind):
-        return {1: self}
-
-    def SetInput(self, name, value):
-        self.inputs[name] = value
-
-    def GetInput(self, name):
-        return self.inputs.get(name)
+        return self.composition
 
 
 class Timeline(FakeTimeline):
@@ -609,7 +647,7 @@ def test_copy_gets_the_music_and_the_original_stays(resolve, edit, finish):
     made = resolve.current
     assert (result.timeline, result.zooms, result.music, result.skipped, result.partial) == ("cut v001 finished", 1, 2, [], [])
     assert original.state() == before
-    assert heard(made) == [(600, 1800, 0, -15.0, (30, 60)), (1800, 3600, 0, -10.0, (30, 3)), (4000, 4200, 0, None, None)]
+    assert heard(made) == [(600, 1800, 0, -15.0, (10, 10)), (1800, 3600, 0, -10.0, (10, 3)), (4000, 4200, 0, None, None)]
     assert made.audio[4] == {"name": "Music", "locked": True, "enabled": True}
     assert (made.marks, made.names) == ({}, ["Video 1", "Zooms"])
 
@@ -662,7 +700,7 @@ def test_three_joined_pieces_are_one_clip_with_three_markers(resolve, edit, fini
     """The last one stops abruptly. The next piece of the same file has another level, so it is a clip of its own."""
     wanted = [play("a", 10, 20), play("a", 20, 30), play("a", 30, 40, stop="cut"), play("a", 40, 50, level=-20.0)]
     result = finish(with_music_track(edit(LONG, zooms=wanted)), music=wanted)
-    assert heard(resolve.current) == [(600, 2400, 0, -15.0, (30, 3)), (2400, 3000, 1800, -10.0, (30, 60))]
+    assert heard(resolve.current) == [(600, 2400, 0, -15.0, (10, 3)), (2400, 3000, 1800, -10.0, (10, 10))]
     assert (result.music, resolve.current.marks) == (4, {})
 
 
@@ -875,7 +913,7 @@ def title_that_stays(resolve):
 
 def ignored_text(resolve):
     def freeze(title):
-        title.SetInput = lambda name, value: None
+        title.composition.tools[0].SetInput = lambda name, value: None
         return title
 
     resolve.placed = freeze
