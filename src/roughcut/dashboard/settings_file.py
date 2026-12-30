@@ -126,7 +126,8 @@ def save_settings(path: Path, text: str, check: Callable[[Path], object], is_new
     except (OSError, UnicodeEncodeError) as error:
         raise ConfigError(f"{path.name} cannot be saved: {error}") from error
     finally:
-        partial.unlink(missing_ok=True)
+        if partial.exists():  # unlink would fail on a name that Windows does not allow
+            partial.unlink()
 
 
 def _set_creation_time(path: Path, birthtime_ns: int) -> None:
