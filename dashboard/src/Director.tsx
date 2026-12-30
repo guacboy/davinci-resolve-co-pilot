@@ -32,7 +32,7 @@ function promptOf(videoId: string, brief: Brief): string {
   return [
     "/video-director\n",
     `Direct the video ${videoId}.`,
-    ...line("Length", brief.length),
+    `Length: ${brief.length.trim().replace(/\.+$/, "")}. It can be shorter or longer if that improves the video.`,
     ...line("Energy", brief.energy),
     ...line("Story", brief.story),
     ...line("Cut", brief.cut),

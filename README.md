@@ -283,6 +283,9 @@ ROUGHCUT_RESOLVE_TESTS=1 python -m pytest tests/resolve
 It works in a scratch project named `ROUGHCUT_TEST_SCRATCH`, deletes it afterwards, and stops if another
 project is open.
 
+GitHub runs the tests in `tests/unit/` and builds the dashboard page after every push (`.github/workflows/tests.yml`).
+The tests that need torch or Resolve are skipped there.
+
 ## Pre-push gate
 
 `scripts/hooks/pre-push` checks every commit being pushed for media files and Resolve exports, including

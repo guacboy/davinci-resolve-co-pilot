@@ -1,0 +1,46 @@
+name: Tests
+
+on: push
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    # The program only runs on Windows, and so do its tests.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install ffmpeg
+        run: choco install ffmpeg --no-progress -y
+      - name: Install the program
+        run: |
+          python -m venv .venv
+          .venv/Scripts/python.exe -m pip install -e ".[dev]"
+      - name: Run the tests
+        run: bash scripts/run_tests.sh
+
+  dashboard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci
+      - run: npm run build
