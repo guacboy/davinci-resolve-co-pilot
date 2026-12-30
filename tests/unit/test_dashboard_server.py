@@ -1,5 +1,6 @@
 """The web server of the dashboard, asked over real connections on a free port."""
 
+import asyncio
 import json
 import socket
 import sys
@@ -266,6 +267,30 @@ def test_second_start_opens_the_first_window(ask, opened, monkeypatch, config_pa
     monkeypatch.setattr(start, "PORTS", [ask.port])
     start.run_dashboard(Path(change(str(config_path))))
     assert opened == [f"http://127.0.0.1:{ask.port}"]
+
+
+def test_start_serves_the_page_it_checked(ports, opened, monkeypatch, tmp_path):
+    apps, sent = [], []
+
+    def keep(self, sockets):
+        apps.append(self.config.app)
+        for taken in sockets:
+            taken.close()
+
+    async def receive():
+        await asyncio.Event().wait()  # the visitor stays until the answer is complete
+
+    async def send(event):
+        sent.append(event)
+
+    monkeypatch.setattr(uvicorn.Server, "run", keep)
+    start.run_dashboard(tmp_path / "config.yaml")
+    request = {
+        "type": "http", "method": "GET", "path": "/", "raw_path": b"/", "root_path": "", "query_string": b"", "scheme": "http",
+        "http_version": "1.1", "headers": [(b"host", f"127.0.0.1:{ports[0]}".encode())],
+    }
+    asyncio.run(apps[0](request, receive, send))
+    assert (sent[0]["status"], b"".join(event.get("body", b"") for event in sent)) == (200, b"page")
 
 
 def test_page_that_is_not_built_is_explained(opened, tmp_path):
