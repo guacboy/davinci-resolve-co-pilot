@@ -44,7 +44,7 @@ def _readable_path(value: object, info: ValidationInfo) -> Path:
     return Path(os.path.abspath(info.context["base_dir"] / value.strip()))
 
 
-def _folder_name(value: str) -> str:
+def folder_name(value: str) -> str:
     if not value.strip() or value != value.strip() or value.endswith("."):
         raise ValueError("cannot be empty, start or end with a space, or end with a dot")
     if any(character in FORBIDDEN_IN_NAMES or ord(character) < 32 for character in value):
@@ -69,8 +69,7 @@ class Settings(BaseModel):
 class Library(Settings):
     sfx_dir: Folder
     music_dir: Folder
-    png_dir: Folder
-    green_screen_dir: Folder
+    memes_dir: Folder  # images, green screen effects and clips
 
 
 class DeadAir(Settings):
@@ -115,7 +114,7 @@ class ReferenceVideo(Settings):
 class Reference(Settings):
     """A creator to learn from. Every video in the folder is measured."""
 
-    creator: Annotated[str, AfterValidator(_folder_name)]
+    creator: Annotated[str, AfterValidator(folder_name)]
     folder: Folder
     weight: float = Field(1.0, gt=0)
     videos: dict[str, ReferenceVideo] = {}  # by file name, only for videos that need other values
@@ -124,6 +123,7 @@ class Reference(Settings):
 class Config(Settings):
     library: Library
     workspace_dir: Folder
+    youtube_dir: OptionalFolder = None  # where the dashboard starts when the user chooses a folder
     dead_air: DeadAir = DeadAir()
     transcription: Transcription = Transcription()
     summarizer: Summarizer | None = None  # without it, chapters show their first words
@@ -141,9 +141,10 @@ class Config(Settings):
 
 
 class Project(Settings):
-    video_id: Annotated[str, AfterValidator(_folder_name)]
+    video_id: Annotated[str, AfterValidator(folder_name)]
     resolve_project_name: str = Field(min_length=1)
     raw_footage_dir: Folder
+    video_dir: OptionalFolder = None  # gets the script. Can hold the other folders
     voiceover_dir: OptionalFolder = None
     final_video_dir: OptionalFolder = None
     recording_order: list[str] = []

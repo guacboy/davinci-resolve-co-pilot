@@ -8,7 +8,7 @@ import pytest
 from fakes import FakeClip, FakeItem, FakeResolve, FakeTimeline
 
 from roughcut.diff.final_cut import make_final_cut
-from roughcut.errors import BuildError, DiffError
+from roughcut.errors import BuildError
 from roughcut.resolve.read_timeline import read_timeline
 
 CLIP = FakeClip("C:/Raw/one.mkv", "60")
@@ -37,14 +37,15 @@ def read(resolve) -> list[tuple]:
     ]
 
 
-def test_needs_the_right_project_with_exactly_one_timeline(resolve):
+def test_reads_the_open_timeline_of_the_right_project(resolve):
     with pytest.raises(BuildError, match="open the project Other"):
         read_timeline(resolve, "Other")
     resolve.add_timeline("second")
-    with pytest.raises(DiffError, match="finished, second"):
-        read_timeline(resolve, "My Video")
-    resolve.timelines.clear()
-    with pytest.raises(DiffError, match="found: none"):
+    assert read_timeline(resolve, "My Video").name == "second"
+    resolve.SetCurrentTimeline(resolve.timelines[0])
+    assert read_timeline(resolve, "My Video").name == "finished"
+    resolve.current = None
+    with pytest.raises(BuildError, match="open the timeline"):
         read_timeline(resolve, "My Video")
 
 

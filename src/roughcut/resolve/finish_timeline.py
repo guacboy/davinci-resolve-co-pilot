@@ -13,7 +13,7 @@ from roughcut.plan.music import PlacedMusic, Tune, place_tunes
 from roughcut.plan.subtitles import PlacedSubtitle, place_subtitles
 from roughcut.plan.zooms import FULL, SHORTEST_SECONDS, Highlight, Shown, View, ZoomedPart, zoomed_parts
 from roughcut.resolve.animate import Shares, ease_view, highlight
-from roughcut.resolve.project import back_up, free_name, open_project
+from roughcut.resolve.project import back_up, free_name, open_project, open_timeline
 from roughcut.resolve.read_timeline import Piece, read_pieces
 from roughcut.resolve.sounds import add_sounds, known_clips
 from roughcut.resolve.subtitles import add_subtitles, check_font
@@ -43,9 +43,7 @@ class Finished:
 
 def edited_timeline(resolve, project_name: str):
     """The timeline that is open in Resolve."""
-    timeline = open_project(resolve, project_name).GetCurrentTimeline()
-    if not timeline:
-        raise BuildError("open the timeline you have edited in Resolve first")
+    timeline = open_timeline(resolve, project_name)
     if ZOOM_TRACK in _track_names(timeline):
         raise BuildError(f"{timeline.GetName()} already has a track with zooms. Open the timeline you have edited yourself")
     return timeline

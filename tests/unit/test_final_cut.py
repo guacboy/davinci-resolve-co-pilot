@@ -163,7 +163,7 @@ def test_every_clip_is_listed_with_its_kind(label):
 def folders() -> dict:
     """Library folders inside each other and inside the raw footage folder."""
     library = Library.model_construct(
-        sfx_dir=Path("D:/Lib/SFX"), music_dir=Path("D:/Lib"), png_dir=Path("D:/Raw/Video/PNG"), green_screen_dir=Path("D:/Raw/Video/PNG/Green"),
+        sfx_dir=Path("D:/Lib/SFX"), music_dir=Path("D:/Lib"), memes_dir=Path("D:/Raw/Video/Memes"),
     )
     config = Config.model_construct(library=library, workspace_dir=Path("D:/work"))
     return folder_kinds(config, Project.model_construct(raw_footage_dir=Path("D:/Raw/Video"), final_video_dir=Path("D:/Lib/SFX/Final")))
@@ -178,8 +178,7 @@ def folders() -> dict:
     ("D:/Lib/SFX 2/pop.wav", "music"),
     ("D:/Lib/SFX/Final/video.mp4", "unknown"),
     ("D:/Library/song.mp3", "unknown"),
-    ("D:/Raw/Video/PNG/face.png", "png"),
-    ("D:/Raw/Video/PNG/Green/boom.mp4", "green_screen"),
+    ("D:/Raw/Video/Memes/face.png", "meme"),
     ("D:/Raw/Video/skipped take.mkv", "unknown"),
     ("E:/Lib/SFX/pop.wav", "unknown"),
 ])

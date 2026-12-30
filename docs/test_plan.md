@@ -43,8 +43,8 @@ The other cases are covered by `tests/unit/` and `tests/resolve/test_live_diff.p
 **Decided**
 
 - Disabled clips and tracks do not count as kept. None are expected apart from the backup mix.
-- A project has one timeline, and that is the finished one. Every build adds a timeline, so if there
-  are several, the diff stops, lists their names and asks the user to delete the extra ones.
+- The diff reads the timeline that is open in Resolve, because every build adds one. It prints the name and warns when
+  the footage is cut exactly like the plan, since that can be a timeline nobody edited.
 - Any removed gap counts as a cut, however short. The missing last frame that Resolve reports for 59.94 fps
   sources is a reading error and not a gap.
   Exception: one missing source frame can be overlooked when the clip's rate differs from the timeline's or

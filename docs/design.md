@@ -39,8 +39,8 @@ Both are ignored by git and have a committed example.
 
 | File | Keys |
 |---|---|
-| `config.yaml` | `library.sfx_dir`, `library.music_dir`, `library.png_dir`, `library.green_screen_dir`, `workspace_dir`, `dead_air.mic_silence_db`, `dead_air.min_silence_seconds`, `dead_air.game_event_db`, `dead_air.padding_ms`, `transcription.model`, `transcription.language`, `summarizer.server`, `summarizer.model`, `local_planner.server`, `local_planner.model`, `local_planner.adapter`, `trainer.model`, `trainer.converter`, `references` |
-| `projects/<video_id>.yaml` | `video_id`, `resolve_project_name`, `raw_footage_dir`, `voiceover_dir`, `final_video_dir`, `recording_order`, `webcam` |
+| `config.yaml` | `library.sfx_dir`, `library.music_dir`, `library.memes_dir`, `workspace_dir`, `youtube_dir`, `dead_air.mic_silence_db`, `dead_air.min_silence_seconds`, `dead_air.game_event_db`, `dead_air.padding_ms`, `transcription.model`, `transcription.language`, `summarizer.server`, `summarizer.model`, `local_planner.server`, `local_planner.model`, `local_planner.adapter`, `trainer.model`, `trainer.converter`, `references` |
+| `projects/<video_id>.yaml` | `video_id`, `resolve_project_name`, `raw_footage_dir`, `video_dir`, `voiceover_dir`, `final_video_dir`, `recording_order`, `webcam` |
 
 - Configured folders are read in place and never modified.
 - When folders are nested, the most specific one decides a clip's type. Two roles on one folder is an error.
@@ -48,7 +48,28 @@ Both are ignored by git and have a committed example.
 - Recordings sort by the timestamp in the OBS file name, then by creation time. `recording_order` overrides both.
 - A 60 or 23.976 fps `.mp4` with rounded frame times (a remux from `.mkv`) is refused, because Resolve misreads its rate.
 - When `recording_order` is filled, recordings it leaves out are skipped.
-- `dead_air`, `transcription` and `summarizer` are optional. `voiceover_dir` and `final_video_dir` may be empty.
+- `dead_air`, `transcription` and `summarizer` are optional. `youtube_dir`, `video_dir`, `voiceover_dir` and `final_video_dir` may be empty.
+
+## Dashboard
+
+`roughcut dashboard` serves a React page (`dashboard/`) with FastAPI (`src/roughcut/dashboard/`). It writes the same settings files a user
+would write and has no storage of its own.
+
+- It listens on 127.0.0.1 only. Requests need the right host, must come from the page itself, and changes need a header other websites
+  cannot send.
+- A changed settings file is checked by the normal loader before it replaces the old one. Only the changed values are rewritten.
+- The ID of a video comes from the name of its video folder, with a number when it is taken. It cannot be changed, because it names the
+  folder with the transcripts and plans.
+- Resolve is asked in a separate process with a time limit, because a dialog in Resolve can block a call forever.
+- Of the settings of Claude Desktop, only entries that start this program are looked at. The page shows the entry to add and never writes it.
+- The first port from 8765 to 8769 that is free is used. A second start opens the window of the first.
+- The server ends 2 minutes after the last page is closed, but not while a step runs.
+- A step is a normal `roughcut` command in its own process, one at a time for all videos. What is done is read from the files and from Resolve,
+  so commands typed in a terminal count too. Only the log of the last step is saved, as `last_step.json`.
+- Stopping ends the step with all its child processes. Building and finishing then can leave a half finished timeline, never a changed one.
+- Before a step touches Resolve, the page asks which project and timeline are open and shows them.
+- `roughcut read` keeps a plan that still fits, so reading the footage again does not hide a directed plan behind a new draft.
+- Deleting a video moves its settings file and its workspace folder to the Recycle Bin. The user's own folders and Resolve are not touched.
 
 ## Dead air
 
@@ -67,7 +88,7 @@ mic and game tracks.
 
 ## Labels from the finished edit
 
-`roughcut diff` reads the only timeline of the project and writes two files:
+`roughcut diff` reads the timeline that is open in Resolve and writes two files:
 
 - `final_cut.json` holds the labels: footage kept of each recording, its order, repeats, mic audio without
   its own picture, and every clip with its kind, zoom and speed.
@@ -177,8 +198,10 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
   The plan stores the time of every word. A line of an older plan that is too wide gets smaller letters. `patch_plan` warns when some of the words are cut or two subtitles overlap.
 - **Scripts** are one intro and any number of voiceovers, at most one per block. Their length is estimated from how fast
   the user speaks in the transcripts. A voiceover has room until the next words that are not cut or the next
-  voiceover, and a plan with one that is more than 0.5 s too long is invalid. The builder adds a marker for each script
-  and writes `voiceover_scripts.md`.
+  voiceover, and a plan with one that is more than 0.5 s too long is invalid. The builder writes them
+  to a Word file in `video_dir`, one per plan version, and never replaces one, because the user may have changed it. A file older than
+  its plan comes from a deleted video with the same name, so the new script gets " (2)" in its name. Each part has a number,
+  and a red marker with that number shows where it is said. Without `video_dir`, the file goes to the workspace.
 - `get_chunk` names the longest gaps that are cut, so one can be kept as footage for a voiceover.
 - **Frames**: `get_frames` shows up to 20 stills of what the plan keeps of a chapter or a range, on one picture of about 2,500
   tokens. The director looks at every chapter before it decides, because the words alone do not say which place is shown.
@@ -335,7 +358,7 @@ generated media. "Proven" needs real videos and stays open until then.
 | 4b | Director extras: sound effects, scripts, style guide sync | Placement and sync work on generated files | A published video used them |
 | 5a | Local planner without training, training examples and evaluation | Made-up edits come back from the labels, and the table is right for them | A finished video gives examples and a table |
 | 5b | Training (QLoRA) | Training, serving and evaluation run end to end on generated data | It beats the silence baseline on held-out real videos |
-| 6 | Optional retrieval and dashboard | Runs on generated data | Useful on real data |
+| 6 | Dashboard | Runs on generated data | Useful on real data |
 
 Results from generated data show that the code works. They are never reported as model quality.
 

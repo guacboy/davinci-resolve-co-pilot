@@ -3,6 +3,8 @@
 __pycache__/
 *.pyc
 *.egg-info/
+node_modules/
+/dashboard/dist/
 
 # Local settings (copy the *.example.yaml files)
 /config.yaml

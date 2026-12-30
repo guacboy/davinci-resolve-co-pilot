@@ -18,6 +18,7 @@ clipped, and the pauses were tightened after that. There are no results about ed
 - DaVinci Resolve Studio 21.2.2 with Preferences > System > General > External scripting set to Local
 - Python 3.12
 - ffmpeg and ffprobe on PATH
+- Node.js 22, only to build the dashboard page
 
 No Resolve environment variables are needed.
 
@@ -39,6 +40,32 @@ Speech recognition runs on an NVIDIA GPU, using a CUDA library that Resolve inst
 folder. Without it, the processor is used and takes much longer. The first run downloads the speech
 model (about 1.6 GB). After that, everything works offline.
 
+## Dashboard
+
+A window that sets everything up, so you do not have to edit settings files. Build its page once, and again after an update:
+
+```bash
+cd dashboard
+npm install
+npm run build
+cd ..
+roughcut dashboard
+```
+
+- **Setup** checks what the program needs, such as Resolve, ffmpeg, your folders and the connection to Claude Desktop, and says how to
+  fix what is missing. Here you also choose the library folders and put a shortcut on your desktop.
+- **New video** creates the settings file of a video. It is named after the video folder, and the recordings are
+  listed with their problems before you save.
+- **Steps** of a video run with a button: read the footage, build, finish and learn from your edit. The page shows what is done, what comes next and
+  the log. One step runs at a time, and it goes on when you close the window.
+- **Direct in Claude** turns a short form into a prompt to paste into Claude Desktop.
+- **Webcam** finds your webcam in the recordings. Drag the box if it does not fit.
+
+It runs on this computer only and ends about two minutes after you close its window. Your own comments in the settings files stay.
+**Delete video** moves the settings, transcripts and plans of a video to the Recycle Bin. Your recordings and Resolve projects stay.
+
+Everything below also works in a terminal.
+
 ## Cut the dead air from a video
 
 1. Record in OBS with three audio tracks: mic and game mix, mic, game. Keep the `.mkv` files as they are:
@@ -58,14 +85,15 @@ The steps also run one at a time:
 
 | Command | Result in `workspace/<video_id>/` |
 |---|---|
+| `roughcut read` | Runs `ingest`, and `plan` when there is no plan yet that fits the recordings |
 | `roughcut ingest` | `chunk_index.json`: speech, silences and loud moments |
 | `roughcut plan` | `plans/edit_plan_v001.json`, with a new number each time |
 | `roughcut build` | A Resolve timeline from the newest plan, or from `--plan <file>` |
 | `roughcut finish` | A copy of your edited timeline with the zooms, music and subtitles of the plan |
 | `roughcut diff` | `final_cut.json`: what you kept and added. `diff_report.json`: how that differs from the plan |
 
-Run `roughcut diff projects/my-video.yaml` once the edit is finished, with its project open in Resolve. The
-project may hold only the finished timeline, so delete the others first. Nothing in Resolve is changed.
+Run `roughcut diff projects/my-video.yaml` once the edit is finished, with your final timeline open in Resolve.
+The other timelines can stay. Nothing in Resolve is changed.
 
 If too much or too little is cut, change `dead_air` in `config.yaml` and run `cut` again. Speech is
 only transcribed once per recording, so repeat runs are faster.
@@ -99,12 +127,13 @@ graphics memory while it runs. Git ignores `local_ai/`.
 
 **For each video:**
 
-1. Run `roughcut ingest projects/my-video.yaml`.
+1. Run `roughcut read projects/my-video.yaml`.
 2. Open the Resolve project of the video.
 3. Start a new chat, choose the model, and turn off other connectors that can edit Resolve.
 4. Write, for example: "Direct the video my-video. It should be about 20 minutes long."
 
-Scripts to record are red markers in the timeline and in `workspace/<video_id>/voiceover_scripts.md`. Save your
+The intro and the voiceovers to record are saved as a Word file in the `video_dir` of the video, such as `my-video script v002.docx`. Red markers in
+the timeline say where each numbered part belongs. Your changes in the file are never overwritten. Save your
 recordings in the `voiceover_dir` of the video, so `roughcut diff` can compare them with the scripts.
 
 **Add the zooms, the music and the subtitles.** Claude also writes down exact zooms: which words they cover, and whether they show your webcam (medium or

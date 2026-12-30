@@ -12,8 +12,7 @@ def folder_kinds(config: Config, project: Project) -> dict[Path, ClipKind]:
     folders: dict[Path | None, ClipKind] = {
         library.sfx_dir: "sfx",
         library.music_dir: "music",
-        library.png_dir: "png",
-        library.green_screen_dir: "green_screen",
+        library.memes_dir: "meme",
         project.voiceover_dir: "voiceover",
         # These hold no library media, so their files stay unknown inside a library folder too.
         project.raw_footage_dir: "unknown",

@@ -3,6 +3,9 @@
 video_id: "example-video"
 resolve_project_name: "Example Video"
 
+# Optional. The script to record is saved here as a Word file. The folders below can be inside it.
+video_dir: "D:/YouTube/Videos/Example Video"
+
 raw_footage_dir: "D:/YouTube/Raw Footage/Example Video"
 voiceover_dir: "D:/YouTube/Voiceover/Example Video"
 final_video_dir: "D:/YouTube/Final Videos/Example Video"

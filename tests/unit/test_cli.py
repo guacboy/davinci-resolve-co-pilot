@@ -15,7 +15,7 @@ from test_library import write_sound
 from roughcut import cli
 from roughcut.errors import ResolveUnavailable
 from roughcut.plan.store import save_new_version
-from roughcut.schemas.edit_plan import EditPlan, Sfx
+from roughcut.schemas.edit_plan import EditPlan, Planner, Sfx
 from roughcut.schemas.sound_library import SoundLibrary
 
 TONE = "0.2*sin(2*PI*440*t)"
@@ -46,7 +46,7 @@ def resolve(monkeypatch):
 
 @pytest.fixture
 def run(raw, resolve, tmp_path):
-    library = {f"{name}_dir": f"lib/{name}" for name in ("sfx", "music", "png", "green_screen")}
+    library = {f"{name}_dir": f"lib/{name}" for name in ("sfx", "music", "memes")}
     config, project = tmp_path / "config.yaml", tmp_path / "my-video.yaml"
     config.write_text(yaml.safe_dump({"library": library, "workspace_dir": "work"}), encoding="utf-8")
     project.write_text(
@@ -197,8 +197,65 @@ def test_diff_does_not_swap_a_deleted_plan_for_another(run, resolve, workspace, 
     assert final_and_report(workspace)[1]["plan"] == "edit_plan_v002.json"
 
 
-def second_build(run, _resolve, _raw):
+def swap_talking(items):
+    """The first two cuts are equally long, so only the order changes."""
+    first, second = items[:2]
+    first.source_start, second.source_start = second.source_start, first.source_start
+    first.source_end, second.source_end = second.source_end, first.source_end
+
+
+def repeat_last(items):
+    last = items[-1]
+    items.append(FakeItem(last.end, last.end + last.GetDuration(), last.source_start, last.source_end, clip=last.clip))
+
+
+def trim_last(items):
+    items[-1].end -= 1
+    items[-1].source_end -= 1
+
+
+@pytest.mark.parametrize(("change", "is_warned"), [
+    pytest.param(lambda items: None, True, id="untouched"),
+    pytest.param(trim_last, False, id="one frame shorter"),
+    pytest.param(swap_talking, False, id="reordered"),
+    pytest.param(repeat_last, False, id="last clip repeated"),
+])
+def test_diff_warns_only_about_a_timeline_nobody_edited(run, resolve, workspace, capsys, change, is_warned):
+    run("cut")
+    change(resolve.current.tracks["video"][1])
+    capsys.readouterr()
+    assert run("diff") == 0
+    assert ("cut exactly like the plan" in capsys.readouterr().out) == is_warned
+
+
+def test_small_edit_of_a_long_video_is_not_called_untouched(run, workspace, capsys, monkeypatch):
+    """In 30 minutes, one removed frame leaves a precision that rounds to 1."""
+    compare = cli.compare
+    monkeypatch.setattr(cli, "compare", lambda *args: compare(*args).model_copy(update={"removed_count": 1}))
+    run("cut")
+    capsys.readouterr()
+    assert run("diff") == 0
+    assert "cut exactly like the plan" not in capsys.readouterr().out
+
+
+def test_diff_reads_the_open_one_of_several_timelines(run, resolve, workspace, capsys):
+    run("cut")
+    run("plan")
     run("build")
+    edited, newest = resolve.timelines
+    edited.name += " finished"
+    trim_last(edited.tracks["video"][1])
+    for timeline, plan, removed in ((edited, "edit_plan_v001.json", 1), (newest, "edit_plan_v002.json", 0)):
+        resolve.SetCurrentTimeline(timeline)
+        capsys.readouterr()
+        assert run("diff") == 0
+        final, report = final_and_report(workspace)
+        assert (final["timeline"], report["plan"], report["removed_count"]) == (timeline.name, plan, removed)
+        assert f"reading the open timeline: {timeline.name}" in capsys.readouterr().out
+
+
+def close_timeline(_run, resolve, _raw):
+    resolve.current = None
 
 
 def close_project(_run, resolve, _raw):
@@ -219,12 +276,18 @@ def empty_timeline(_run, resolve, _raw):
             items.clear()
 
 
+def show_other_footage(_run, resolve, _raw):
+    start = resolve.current.GetStartFrame()
+    resolve.add_timeline("Intro").tracks["video"][1] = [FakeItem(start, start + 60, 0, 60, clip=FakeClip("D:/Other/intro.mp4", "60"))]
+
+
 @pytest.mark.parametrize(("change", "message"), [
-    (second_build, "my-video edit_plan_v001, my-video edit_plan_v001 (2)"),
+    (close_timeline, "open the timeline you have edited"),
     (close_project, "open the project My Video"),
     (move_recording, FIRST),
     (touch_recording, f"{FIRST}: changed since ingest"),
     (empty_timeline, "is empty"),
+    (show_other_footage, "Intro shows no footage of my-video"),
 ])
 def test_refused_diff_leaves_earlier_labels_alone(run, resolve, raw, workspace, capsys, change, message):
     run("cut")
@@ -371,3 +434,38 @@ def test_library_command_when_the_model_cannot_be_downloaded(library, tmp_path):
     assert code == 0
     assert out.count("warning: no tags are suggested: We couldn't connect to 'https://huggingface.co'") == 1
     assert sorted(path.name for path in (tmp_path / "work" / "library").iterdir()) == ["music_library.json", "sfx_library.json"]
+
+
+def test_read_keeps_a_plan_that_still_fits(run, workspace, capsys):
+    """Reading again must not hide a directed plan behind a new draft."""
+    assert run("read") == 0
+    assert "newest plan is version 1" in capsys.readouterr().out
+    first = workspace / "plans" / "edit_plan_v001.json"
+    directed = EditPlan.load(first).model_copy(update={"planner": Planner(name="claude_director")})
+    save_new_version(directed, workspace / "plans")
+    assert run("read") == 0
+    assert "newest plan is version 2" in capsys.readouterr().out
+    assert len(list((workspace / "plans").iterdir())) == 2
+
+
+def damage(_make_obs_file, _raw, workspace):
+    (workspace / "plans" / "edit_plan_v001.json").write_text("{", encoding="utf-8")
+
+
+def add_recording(_make_obs_file, raw, _workspace):
+    shutil.copy2(raw / FIRST, raw / "2026-01-01 09-00-00.mkv")
+
+
+def drop_recording(_make_obs_file, raw, _workspace):
+    (raw / SECOND).unlink()
+
+
+@pytest.mark.parametrize("change", [damage, add_recording, drop_recording, lambda make, raw, _: replace_with_other_sound(make, raw / FIRST)])
+def test_read_makes_a_draft_when_the_plan_no_longer_fits(run, raw, workspace, make_obs_file, capsys, change):
+    run("read")
+    change(make_obs_file, raw, workspace)
+    capsys.readouterr()
+    assert run("read") == 0
+    assert "making a new draft" in capsys.readouterr().out
+    assert run("build") == 0
+    assert "v002" in capsys.readouterr().out

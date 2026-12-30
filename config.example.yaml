@@ -5,10 +5,12 @@
 library:
   sfx_dir: "D:/YouTube/SFX"
   music_dir: "D:/YouTube/Music"
-  png_dir: "D:/YouTube/PNG"
-  green_screen_dir: "D:/YouTube/Green Screen"
+  memes_dir: "D:/YouTube/Memes"      # images, green screen effects and clips
 
 workspace_dir: "./workspace"
+
+# Optional. The dashboard starts here when you choose a folder.
+youtube_dir: "D:/YouTube"
 
 # Optional. These are the defaults.
 dead_air:

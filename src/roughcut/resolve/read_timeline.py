@@ -1,4 +1,4 @@
-"""Read the finished timeline of the open project. Nothing in Resolve is changed.
+"""Read the finished timeline, which is the one that is open. Nothing in Resolve is changed.
 
 Compound clips are opened, so every piece of media is reported with the source range that is visible.
 How Resolve reports each case was measured, see docs/m0_findings.md.
@@ -11,9 +11,8 @@ from fractions import Fraction
 from math import ceil, floor
 from pathlib import Path
 
-from roughcut.errors import DiffError
 from roughcut.media.probe import AUDIO_TRACKS
-from roughcut.resolve.project import open_project, timelines
+from roughcut.resolve.project import open_timeline
 from roughcut.timebase import snap_rate
 
 
@@ -63,11 +62,8 @@ class _Window:
 
 
 def read_timeline(resolve, project_name: str) -> FinishedTimeline:
-    found = timelines(open_project(resolve, project_name))
-    if len(found) != 1:
-        names = ", ".join(timeline.GetName() for timeline in found) or "none"
-        raise DiffError(f"the project needs exactly one timeline, the finished one. Delete the others first (found: {names})")
-    return read_pieces(found[0])
+    """The timeline that is open in Resolve."""
+    return read_pieces(open_timeline(resolve, project_name))
 
 
 def read_pieces(timeline) -> FinishedTimeline:

@@ -265,7 +265,7 @@ def run(footage, tmp_path, monkeypatch):
             shutil.copy2(footage / file, tmp_path / name)
 
     def start(*creators, project: bool = False, final: str = "final") -> int:
-        library = {f"{name}_dir": f"lib/{name}" for name in ("sfx", "music", "png", "green_screen")}
+        library = {f"{name}_dir": f"lib/{name}" for name in ("sfx", "music", "memes")}
         references = [{"creator": name, "folder": folder, "weight": weight} for name, folder, weight in creators]
         (tmp_path / "config.yaml").write_text(yaml.safe_dump({"library": library, "workspace_dir": "work", "references": references}), encoding="utf-8")
         settings = {"video_id": "my-video", "resolve_project_name": "My Video", "raw_footage_dir": "raw", "final_video_dir": final}
@@ -314,7 +314,7 @@ def test_other_commands_work_without_the_profiler_packages(tmp_path):
         "from roughcut import cli\n"
         "sys.exit(cli.main(sys.argv[1:]))"
     )
-    folders = "".join(f"  {name}_dir: lib/{name}\n" for name in ("sfx", "music", "png", "green_screen"))
+    folders = "".join(f"  {name}_dir: lib/{name}\n" for name in ("sfx", "music", "memes"))
     (tmp_path / "config.yaml").write_text(f"library:\n{folders}workspace_dir: work\n", encoding="utf-8")
     (tmp_path / "video.yaml").write_text("video_id: v\nresolve_project_name: V\nraw_footage_dir: raw\n", encoding="utf-8")
 

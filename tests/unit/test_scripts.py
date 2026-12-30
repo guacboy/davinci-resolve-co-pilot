@@ -5,7 +5,7 @@ from talk import say
 from test_sounds import footage_of
 
 from roughcut.plan.layout import Layout
-from roughcut.plan.scripts import make_intro, place_voiceovers, read_voiceovers, scripts_page, words_per_second
+from roughcut.plan.scripts import make_intro, place_voiceovers, read_voiceovers, script_paragraphs, words_per_second
 from roughcut.plan.spans import plan_pins, plan_spans
 from roughcut.plan.validate import validate_plan
 from roughcut.schemas.edit_plan import EditPlan, Keep
@@ -124,9 +124,10 @@ def test_page_and_markers_name_the_same_moments(new_recording, footage):
         video_id="v", planner={"name": "t"}, recordings=[recording], keep=keep, intro=intro,
         voiceovers=placed([request("gap_0001", text="We skip this.")], keep, footage),
     )
-    page = scripts_page(plan, "edit_plan_v002.json", plan_spans(plan, [recording]))
-    assert "Caf\u00e9 \U0001f3ae?" in page and "rec01_seg_0002" in page
-    assert "## Voiceover 1 at 01:00:01:18 (about 1 s, context)\n\nWe skip this.\n\nPlays over rec01_gap_0001, with 5.0 s of room." in page
+    page = script_paragraphs(plan, "edit_plan_v002.json", plan_spans(plan, [recording]))
+    assert ("Script", "Caf\u00e9 \U0001f3ae?") in page and any("rec01_seg_0002" in text for _, text in page)
+    assert page[-3:] == [
+        ("Heading1", "2. Voiceover at 01:00:01:18 (about 1 s)"), ("Script", "We skip this."), ("Quiet", "Context. Plays over rec01_gap_0001, with 5.0 s of room."),
+    ]
     assert [(pin.kind, pin.at) for pin in plan_pins(plan)] == [("intro", 0.9), ("voiceover", 5)]
-    empty = plan.model_copy(update={"intro": None, "voiceovers": []})
-    assert "This plan has no scripts." in scripts_page(empty, "edit_plan_v003.json", plan_spans(plan, [recording]))
+    assert plan_pins(plan)[1].note == "Say part 2 of the script, about 1 s: We skip this."
