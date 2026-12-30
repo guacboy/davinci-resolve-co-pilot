@@ -4,6 +4,7 @@ import asyncio
 import json
 import sys
 import threading
+from zipfile import ZipFile
 
 import pytest
 import yaml
@@ -48,7 +49,7 @@ class Desk:
         self.director = Director(self.config, FakeResolve)
 
     def set_padding(self, milliseconds: int) -> None:
-        library = {f"{name}_dir": f"lib/{name}" for name in ("sfx", "music", "png", "green_screen")}
+        library = {f"{name}_dir": f"lib/{name}" for name in ("sfx", "music", "memes")}
         settings = {"library": library, "workspace_dir": "work", "dead_air": {"padding_ms": milliseconds}}
         self.config.write_text(yaml.safe_dump(settings), encoding="utf-8")
 
@@ -565,11 +566,14 @@ def test_build_places_sounds_and_scripts(filmed):
     assert [(item.start - start, item.end - start) for item in second] == [(30, 90)]
     assert (first[0].start - start, first[0].end - start, first[1].end, music) == (0, 60, end, [])
     assert {marker[1]: (frame, marker[0]) for frame, marker in timeline.markers.items()}["intro"] == (0, "Red")
-    page = filmed.workspace / "voiceover_scripts.md"
-    assert "Can I win?" in page.read_text(encoding="utf-8") and str(page) in answer
+    page = next(filmed.workspace.glob("* script v002.docx"))
+    with ZipFile(page) as file:
+        assert "Can I win?" in file.read("word/document.xml").decode("utf-8")
+    assert str(page) in answer
+    page.write_text("changed by the user", encoding="utf-8")
+    assert "left as it is" in filmed.ask("build_timeline") and page.read_text(encoding="utf-8") == "changed by the user"
     filmed.patch(2, intro={}, remove_voiceovers=["rec02_seg_0002"])
-    assert "scripts to record" not in filmed.ask("build_timeline")
-    assert "This plan has no scripts." in page.read_text(encoding="utf-8")
+    assert "script to record" not in filmed.ask("build_timeline")
 
 
 def test_sound_deleted_after_the_patch_stops_the_build(filmed):

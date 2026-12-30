@@ -5,7 +5,7 @@ from roughcut.config import check_folders, load_config, load_project
 from roughcut.errors import ConfigError
 
 CONFIG = {
-    "library": {"sfx_dir": "D:/Lib/SFX", "music_dir": "D:/Lib/Music", "png_dir": "D:/Lib/PNG", "green_screen_dir": "D:/Lib/Green"},
+    "library": {"sfx_dir": "D:/Lib/SFX", "music_dir": "D:/Lib/Music", "memes_dir": "D:/Lib/Memes"},
     "workspace_dir": "./workspace",
 }
 PROJECT = {"video_id": "my-video", "resolve_project_name": "My Video", "raw_footage_dir": "D:/Raw/My Video"}

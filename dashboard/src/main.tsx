@@ -63,7 +63,17 @@ function App() {
             }}
           />
         )}
-        {view.page === "video" && <EditVideo key={view.name} name={view.name} onChanged={refresh} />}
+        {view.page === "video" && (
+          <EditVideo
+            key={view.name}
+            name={view.name}
+            onChanged={refresh}
+            onDeleted={() => {
+              void refresh();
+              setView({ page: "new" });
+            }}
+          />
+        )}
       </main>
     </>
   );

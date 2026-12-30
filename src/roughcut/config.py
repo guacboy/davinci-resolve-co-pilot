@@ -69,8 +69,7 @@ class Settings(BaseModel):
 class Library(Settings):
     sfx_dir: Folder
     music_dir: Folder
-    png_dir: Folder
-    green_screen_dir: Folder
+    memes_dir: Folder  # images, green screen effects and clips
 
 
 class DeadAir(Settings):
@@ -124,6 +123,7 @@ class Reference(Settings):
 class Config(Settings):
     library: Library
     workspace_dir: Folder
+    youtube_dir: OptionalFolder = None  # where the dashboard starts when the user chooses a folder
     dead_air: DeadAir = DeadAir()
     transcription: Transcription = Transcription()
     summarizer: Summarizer | None = None  # without it, chapters show their first words
@@ -144,6 +144,7 @@ class Project(Settings):
     video_id: Annotated[str, AfterValidator(folder_name)]
     resolve_project_name: str = Field(min_length=1)
     raw_footage_dir: Folder
+    video_dir: OptionalFolder = None  # gets the script. Can hold the other folders
     voiceover_dir: OptionalFolder = None
     final_video_dir: OptionalFolder = None
     recording_order: list[str] = []

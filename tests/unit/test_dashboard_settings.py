@@ -14,7 +14,7 @@ from roughcut.dashboard.settings_file import change_settings, read_settings, sav
 from roughcut.dashboard.videos import LibraryForm, VideoForm, Videos, form_of
 from roughcut.errors import ConfigError
 
-LIBRARY = {"sfx_dir": "D:/Lib/SFX", "music_dir": "D:/Lib/Music", "png_dir": "D:/Lib/PNG", "green_screen_dir": "D:/Lib/Green"}
+LIBRARY = {"sfx_dir": "D:/Lib/SFX", "music_dir": "D:/Lib/Music", "memes_dir": "D:/Lib/Memes"}
 VIDEO = """# my notes
 video_id: "one"   # never change
 resolve_project_name: "One"
@@ -291,3 +291,59 @@ def test_write_protected_file_is_a_readable_error(videos, write):
         assert [file.name for file in videos.folder.iterdir()] == ["one.yaml"]
     finally:
         os.chmod(path, 0o666)
+
+
+@pytest.mark.parametrize("folder, expected", [
+    ("D:/YouTube/Caf\u00e9 & Bar v1.0", "cafe-bar-v1-0"),
+    (' "D:\\YouTube\\My Video\\" ', "my-video"),
+    ("D:/YouTube/\u05e9\u05dc\u05d5\u05dd", "video"),
+    ("D:/YouTube/One", "one-2"),
+    ("D:/YouTube/training", "training-2"),
+    ("D:/YouTube/con", "con-2"),
+    ("D:/", "video"),
+])
+def test_new_video_is_named_after_its_folder(videos, write, folder, expected):
+    write(VIDEO)
+    assert videos.create(form(video_id="", video_dir=folder)) == expected
+    assert videos.load(expected).video_id == expected
+
+
+def test_long_folder_name_is_cut_without_a_dash_at_the_end(videos):
+    name = videos.create(form(video_id="", video_dir=f"D:/YouTube/{'a' * 59} {'b' * 30}"))
+    assert name == "a" * 59
+
+
+def test_automatic_name_skips_every_name_that_is_in_use(videos, write, tmp_path):
+    """my-video is a settings file, -2 an ID in a renamed file, -3 a workspace folder of a deleted video, -4 a broken file."""
+    videos.config_path.write_text(yaml.safe_dump({"library": LIBRARY, "workspace_dir": "work"}), encoding="utf-8")
+    write(VIDEO.replace('"one"', '"My-Video"'), "My-Video")
+    write(VIDEO.replace('"one"', '"my-video-2"'), "renamed")
+    left = tmp_path / "work" / "my-video-3" / "plans" / "edit_plan_v001.json"
+    left.parent.mkdir(parents=True)
+    left.touch()
+    write("video_id: [", "my-video-4")
+    assert videos.create(form(video_id="", video_dir="D:/YouTube/My Video")) == "my-video-5"
+    assert left.exists()
+
+
+@pytest.mark.parametrize("folder", ["", "  ", '""'])
+def test_video_without_a_name_and_a_folder_is_refused(videos, folder):
+    with pytest.raises(ConfigError):
+        videos.create(form(video_id="", video_dir=folder))
+    assert list(videos.folder.iterdir()) == []
+
+
+def test_new_video_with_broken_shared_settings_is_refused(videos):
+    """Without them, it is not known which names the workspace uses."""
+    videos.config_path.write_text("library: [", encoding="utf-8")
+    with pytest.raises(ConfigError, match="config.yaml"):
+        videos.create(form(video_id="", video_dir="D:/YouTube/My Video"))
+    assert list(videos.folder.iterdir()) == []
+
+
+def test_two_windows_create_a_video_from_the_same_folder(videos):
+    """The user never chose the name, so a taken one is not their problem."""
+    with ThreadPoolExecutor(8) as pool:
+        names = list(pool.map(lambda _: videos.create(form(video_id="", video_dir="D:/YouTube/My Video")), range(8)))
+    assert sorted(names) == ["my-video", *(f"my-video-{number}" for number in range(2, 9))]
+    assert sorted(videos.names()) == sorted(names)

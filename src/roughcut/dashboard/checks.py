@@ -18,7 +18,7 @@ from roughcut.style_guide import load_style_guide
 from roughcut.video import sound_folders
 
 SERVER = "roughcut.mcp_server"
-FOLDER_NAMES = {"sfx": "sound effects", "music": "music", "png": "PNG", "green_screen": "green screen"}
+FOLDER_NAMES = {"sfx": "sound effects", "music": "music", "memes": "memes"}
 
 
 class Check(BaseModel):
@@ -49,7 +49,7 @@ def _library(config: Config) -> Check:
     missing = [f"{FOLDER_NAMES[name]}: {folder}" for name, folder in sound_folders(config).items() if not folder.is_dir()]
     if missing:
         return Check(name="Library folders", state="error", text="Not found:\n" + "\n".join(missing), fix="Connect the drive, or choose the folders again below.")
-    return Check(name="Library folders", state="ok", text="All four folders are there.")
+    return Check(name="Library folders", state="ok", text="All folders are there.")
 
 
 def _ffmpeg() -> Check:

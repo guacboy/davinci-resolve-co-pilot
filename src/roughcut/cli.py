@@ -1,4 +1,4 @@
-"""Command line: roughcut <ingest|plan|build|cut|finish|diff|profile> projects/<video_id>.yaml, or roughcut <dashboard|library|dataset|train|evaluate>"""
+"""Command line: roughcut <read|ingest|plan|build|cut|finish|diff|profile> projects/<video_id>.yaml, or roughcut <dashboard|library|dataset|train|evaluate>"""
 
 import argparse
 import sys
@@ -215,6 +215,7 @@ def diff(video: Video, plan_path: Path | None = None) -> None:
     index = video.load_index()
     recordings = [item.recording for item in index.recordings]
     timeline = read_timeline(connect(), video.project.resolve_project_name)
+    print(f"reading the open timeline: {timeline.name}", flush=True)
     path, edit_plan = _plan_of(video, timeline.name, recordings, plan_path)
     final = make_final_cut(timeline, video.project.video_id, recordings, folder_kinds(video.config, video.project))
     voiceovers = _voiceovers(video, final)
@@ -233,6 +234,8 @@ def diff(video: Video, plan_path: Path | None = None) -> None:
         if not any(kept.recording == item.id for kept in final.kept):
             print(f"warning: nothing of {item.path.name} is in the finished timeline")
     print(f"timeline: {final.timeline}, {clock(report.kept_seconds)} of footage in {len(final.shown)} cuts")
+    if not (report.removed_count or report.restored_count or report.repeated_count or report.reordered):
+        print("warning: the footage is cut exactly like the plan. If this is not your final edit, open that one in Resolve and run diff again")
     print(f"compared with {path.name}: {report.precision:.0%} of the plan stayed, {report.recall:.0%} of the edit was planned")
     for line in report_lines(report):
         print(line)
@@ -401,13 +404,25 @@ def _print_metrics(rows: list[tuple[str, float | None, float]]) -> None:
         print(f"  {name.replace('_', ' '):<30}{yours}target {target:g}")
 
 
+def read(video: Video) -> None:
+    """Prepare the footage for the director. A plan that still fits stays the newest one."""
+    ingest(video)
+    try:
+        version = video.current_plan(video.load_index())[0]
+    except PlanError as error:
+        print(f"making a new draft: {error}")
+        plan(video)
+    else:
+        print(f"ready, the newest plan is version {version}")
+
+
 def cut(video: Video) -> None:
     ingest(video)
     plan(video)
     build(video)
 
 
-COMMANDS = {"ingest": ingest, "plan": plan, "build": build, "cut": cut, "finish": finish, "diff": diff}
+COMMANDS = {"read": read, "ingest": ingest, "plan": plan, "build": build, "cut": cut, "finish": finish, "diff": diff}
 WITH_PLAN = ("build", "finish", "diff")
 FOR_ALL_VIDEOS = {"dataset": dataset, "train": train, "evaluate": evaluate}
 FEW_VIDEOS = 3
@@ -417,7 +432,7 @@ WITHOUT_VIDEO = (PROFILE, LIBRARY, DASHBOARD, *FOR_ALL_VIDEOS)
 
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="roughcut", description="Turn OBS recordings into a rough cut in Resolve.")
-    parser.add_argument("command", choices=[*COMMANDS, *WITHOUT_VIDEO], help="dashboard opens a window to set up your videos, cut runs ingest, plan and build, finish adds the zooms, the music and the subtitles to a copy of your edited timeline, diff reads the finished edit, profile measures reference videos, library lists your sounds, dataset collects training examples, train teaches the local model, evaluate compares plans with finished edits")
+    parser.add_argument("command", choices=[*COMMANDS, *WITHOUT_VIDEO], help="dashboard opens a window to set up your videos, read runs ingest and makes a draft when there is no plan that fits, cut runs ingest, plan and build, finish adds the zooms, the music and the subtitles to a copy of your edited timeline, diff reads the finished edit, profile measures reference videos, library lists your sounds, dataset collects training examples, train teaches the local model, evaluate compares plans with finished edits")
     parser.add_argument("project", type=Path, nargs="?", help="settings file of the video, projects/<video_id>.yaml (optional for profile, unused for dashboard, library, dataset, train and evaluate)")
     parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="shared settings (default: config.yaml)")
     parser.add_argument("--plan", type=Path, help="build this plan, carry out its zooms, music and subtitles, or compare the edit with it")

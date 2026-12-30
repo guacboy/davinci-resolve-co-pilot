@@ -1,15 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, message, type Check, type Library } from "./api";
+import { api, copy, message, type Check, type Library } from "./api";
 import { Action, FolderField, Note } from "./parts";
 
-const EMPTY: Library = { sfx_dir: "", music_dir: "", png_dir: "", green_screen_dir: "" };
+const EMPTY: Library = { sfx_dir: "", music_dir: "", memes_dir: "", youtube_dir: "" };
 const STATES = { ok: "OK", warning: "Look", error: "Fix" };
-
-/** Long enough to read that it worked. */
-async function copy(text: string) {
-  await navigator.clipboard.writeText(text);
-  await new Promise((done) => setTimeout(done, 1500));
-}
 
 export function Setup() {
   const [checks, setChecks] = useState<Check[] | null>(null);
@@ -75,10 +69,12 @@ function LibraryFolders({ onSaved }: { onSaved: () => void }) {
     api.library().then((library) => setForm(library ?? EMPTY), (error) => setProblem(message(error)));
   }, []);
 
-  const field = (name: keyof Library, label: string) =>
+  const field = (name: keyof Library, label: string, hint?: string) =>
     form && (
       <FolderField
         label={label}
+        hint={hint}
+        isRequired={name !== "youtube_dir"}
         value={form[name]}
         onChange={(value) => {
           setForm({ ...form, [name]: value });
@@ -100,8 +96,8 @@ function LibraryFolders({ onSaved }: { onSaved: () => void }) {
       {problem && <Note kind="error">{problem}</Note>}
       {field("sfx_dir", "Sound effects")}
       {field("music_dir", "Music")}
-      {field("png_dir", "PNG images")}
-      {field("green_screen_dir", "Green screen effects")}
+      {field("memes_dir", "Memes", "Images, green screen effects and clips.")}
+      {field("youtube_dir", "YouTube folder", "Choose... starts here when a field is empty.")}
       {form && <Action primary label="Save folders" busy="Saving..." run={save} />}
       {isSaved && <Note kind="ok">Saved. Restart Claude Desktop so it uses the new folders.</Note>}
     </section>

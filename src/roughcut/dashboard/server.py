@@ -1,6 +1,7 @@
 """The local web server behind the dashboard."""
 
 import asyncio
+import subprocess
 import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -12,13 +13,16 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.datastructures import Headers
 
+from roughcut.config import check_folders, load_config
 from roughcut.dashboard.checks import Check, run_checks
 from roughcut.dashboard.pick_folder import pick_folder
 from roughcut.dashboard.resolve_state import ResolveState, ask_resolve
+from roughcut.dashboard.steps import Job, Progress, Runner, Step, last_job, progress_of
 from roughcut.dashboard.videos import FolderReport, LibraryForm, VideoForm, Videos, form_of, review_folder, still, webcam_box
 from roughcut.dashboard.window import add_shortcut
 from roughcut.errors import ConfigError, RoughcutError
 from roughcut.schemas.base import Box
+from roughcut.video import Video
 
 PAGE = Path(__file__).parents[3] / "dashboard" / "dist"
 HOSTS = ("127.0.0.1", "localhost")
@@ -102,10 +106,19 @@ class WebcamForm(BaseModel):
     box: Box
 
 
-def make_app(config_path: Path, visitors: Visitors, ask: Callable[[], ResolveState] = ask_resolve, page: Path = PAGE) -> FastAPI:
+class StepForm(BaseModel):
+    replace: bool = False  # the user agreed to lose the saved edit
+
+
+def make_app(config_path: Path, visitors: Visitors, runner: Runner, ask: Callable[[], ResolveState] = ask_resolve, page: Path = PAGE) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(Guard)
     videos = Videos(config_path)
+
+    def _video(name: str) -> Video:
+        config, project = load_config(videos.config_path), videos.load(name)
+        check_folders(config, project)
+        return Video(config, project)
 
     @app.exception_handler(RoughcutError)
     def explain(_: Request, error: RoughcutError) -> JSONResponse:
@@ -137,7 +150,7 @@ def make_app(config_path: Path, visitors: Visitors, ask: Callable[[], ResolveSta
 
     @app.post("/api/folder")
     def folder(question: FolderQuestion) -> str | None:
-        return pick_folder(question.title, question.start)
+        return pick_folder(question.title, question.start.strip() or videos.start_folder())
 
     @app.post("/api/recordings")
     def recordings(question: RecordingsQuestion) -> FolderReport:
@@ -163,6 +176,44 @@ def make_app(config_path: Path, visitors: Visitors, ask: Callable[[], ResolveSta
     @app.put("/api/videos/{name}")
     def change(name: str, form: VideoForm) -> None:
         videos.change(name, form)
+
+    @app.delete("/api/videos/{name}")
+    def delete(name: str) -> None:
+        if runner.is_busy and runner.job.video == name:
+            raise RoughcutError("this video is still busy with a step. Wait for it or stop it first")
+        videos.delete(name)
+        runner.forget(name)
+
+    @app.get("/api/videos/{name}/progress")
+    def progress(name: str) -> Progress:
+        return progress_of(_video(name))
+
+    @app.get("/api/videos/{name}/job")
+    def job(name: str) -> Job | None:
+        """The step that is running, also for another video, or else the last one of this video."""
+        now = runner.now()
+        if now and (now.state == "running" or now.video == name):
+            return now
+        return last_job(_video(name).workspace)
+
+    @app.post("/api/videos/{name}/steps/{step}")
+    def start(name: str, step: Step, form: StepForm) -> None:
+        video = _video(name)
+        if step == "diff" and not form.replace and (video.workspace / "final_cut.json").exists():
+            raise RoughcutError("this video has a saved edit that would be replaced. Confirm it first")
+        runner.start(name, step, videos.settings_path(name), video.workspace)
+
+    @app.post("/api/videos/{name}/script")
+    def show_script(name: str) -> None:
+        """In its folder, because not every computer has a program for Word files."""
+        script = progress_of(_video(name)).script
+        if not script:
+            raise RoughcutError("there is no script for the newest plan")
+        subprocess.Popen(f'explorer /select,"{script}"')
+
+    @app.delete("/api/job")
+    def stop() -> None:
+        runner.stop()
 
     @app.get("/api/videos/{name}/still")
     def picture(name: str, share: Annotated[float, Query(ge=0, lt=1)] = 0.5) -> Response:

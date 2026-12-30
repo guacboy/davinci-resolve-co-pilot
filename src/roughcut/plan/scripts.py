@@ -8,7 +8,7 @@ from pydantic import Field
 
 from roughcut.plan.layout import Layout
 from roughcut.plan.patch import Footage, find_block, first_moment, read_entries
-from roughcut.plan.spans import Span, timeline_frames
+from roughcut.plan.spans import Span, numbered_voiceovers, timeline_frames
 from roughcut.schemas.base import Record
 from roughcut.schemas.edit_plan import SCRIPT_TO_WRITE, EditPlan, Intro, Voiceover
 
@@ -99,24 +99,25 @@ def place_voiceovers(wanted: Iterable[VoiceoverRequest | Voiceover], layout: Lay
     ]
 
 
-def scripts_page(plan: EditPlan, plan_name: str, spans: list[Span]) -> str:
-    """Everything to record, in one readable file."""
-    lines = [f"# Scripts for {plan.video_id}", "", f"From {plan_name}. Lengths are estimates from your speaking speed."]
+def script_paragraphs(plan: EditPlan, plan_name: str, spans: list[Span]) -> list[tuple[str, str]]:
+    """Everything to record as styled paragraphs. The numbers are the ones in the markers."""
+    paragraphs = [
+        ("Title", f"Script for {plan.video_id}"),
+        ("Quiet", f"From {plan_name}. The red markers in the timeline say where each part belongs. Lengths are estimates from your speaking speed."),
+    ]
     if plan.intro:
-        lines += ["", f"## Intro (about {plan.intro.seconds:.0f} s)", "", plan.intro.text]
+        paragraphs += [("Heading1", f"1. Intro (about {plan.intro.seconds:.0f} s)"), ("Script", plan.intro.text)]
         if plan.intro.cold_open:
-            lines += ["", f"Footage that could play under or before it: {', '.join(plan.intro.cold_open)}"]
+            paragraphs.append(("Quiet", f"Footage that could play under or before it: {', '.join(plan.intro.cold_open)}"))
     rate = round(spans[0].recording.frame_rate)
-    for number, (item, frame) in enumerate(zip(plan.voiceovers, timeline_frames(plan.voiceovers, spans)), start=1):
+    for (number, item), frame in zip(numbered_voiceovers(plan), timeline_frames(plan.voiceovers, spans)):
         minutes, seconds = divmod(frame // rate, 60)
         timecode = f"{TIMELINE_START_HOURS + minutes // 60:02d}:{minutes % 60:02d}:{seconds:02d}:{frame % rate:02d}"
-        lines += [
-            "", f"## Voiceover {number} at {timecode} (about {item.seconds:.0f} s, {item.purpose})", "", item.text, "",
-            f"Plays {item.place} {item.id}{f' to {item.to}' if item.to else ''}, with {item.room:.1f} s of room.",
+        paragraphs += [
+            ("Heading1", f"{number}. Voiceover at {timecode} (about {item.seconds:.0f} s)"), ("Script", item.text),
+            ("Quiet", f"{item.purpose.replace('_', ' ').capitalize()}. Plays {item.place} {item.id}{f' to {item.to}' if item.to else ''}, with {item.room:.1f} s of room."),
         ]
-    if not plan.intro and not plan.voiceovers:
-        lines += ["", "This plan has no scripts."]
-    return "\n".join(lines) + "\n"
+    return paragraphs
 
 
 def _length(text: str, footage: Footage) -> float:

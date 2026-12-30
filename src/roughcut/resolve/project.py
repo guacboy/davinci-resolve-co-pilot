@@ -15,6 +15,13 @@ def open_project(resolve, project_name: str):
     return project
 
 
+def open_timeline(resolve, project_name: str):
+    timeline = open_project(resolve, project_name).GetCurrentTimeline()
+    if not timeline:
+        raise BuildError("open the timeline you have edited in Resolve first")
+    return timeline
+
+
 def timelines(project) -> list:
     return [project.GetTimelineByIndex(index) for index in range(1, project.GetTimelineCount() + 1)]
 

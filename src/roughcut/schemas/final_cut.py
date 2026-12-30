@@ -6,7 +6,8 @@ from roughcut.schemas.base import Record, StoredRecord
 from roughcut.schemas.recording import Recording
 
 ClipKind = Literal[
-    "recording", "voiceover", "sfx", "music", "png", "green_screen", "generated", "transition", "unreadable", "unknown"
+    "recording", "voiceover", "sfx", "music", "meme", "generated", "transition", "unreadable", "unknown",
+    "png", "green_screen",  # only in files from before memes had one folder
 ]
 
 

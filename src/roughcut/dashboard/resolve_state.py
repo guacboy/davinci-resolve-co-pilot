@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field
 
 from roughcut.errors import BuildError, ResolveUnavailable
 from roughcut.resolve.bridge import connect
+from roughcut.resolve.project import timelines
 from roughcut.resolve.subtitles import check_font
 
 ANSWER_SECONDS = 20
@@ -20,6 +21,8 @@ class ResolveState:
     is_studio: bool = False
     font_problem: str | None = None
     open_project: str | None = None
+    open_timeline: str | None = None
+    timelines: list[str] = field(default_factory=list)  # of the open project
     projects: list[str] = field(default_factory=list)  # of the folder that is open in the project manager
 
 
@@ -30,6 +33,7 @@ def look() -> ResolveState:
         return ResolveState(problem=str(error))
     manager = resolve.GetProjectManager()
     project = manager.GetCurrentProject()
+    timeline = project.GetCurrentTimeline() if project else None
     try:
         check_font(resolve)
         font_problem = None
@@ -40,6 +44,8 @@ def look() -> ResolveState:
         is_studio=resolve.GetProductName() == STUDIO,
         font_problem=font_problem,
         open_project=project.GetName() if project else None,
+        open_timeline=timeline.GetName() if timeline else None,
+        timelines=[item.GetName() for item in timelines(project)] if project else [],
         projects=sorted(manager.GetProjectListInCurrentFolder() or [], key=str.lower),
     )
 

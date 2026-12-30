@@ -18,6 +18,7 @@ from roughcut.dashboard import checks, pick_folder, resolve_state, server
 from roughcut.dashboard.checks import run_checks
 from roughcut.dashboard.resolve_state import ResolveState, ask_resolve
 from roughcut.dashboard.server import Visitors, make_app
+from roughcut.dashboard.steps import Runner
 from roughcut.dashboard.videos import review_folder
 from roughcut.errors import RecordingError, RoughcutError
 
@@ -56,7 +57,8 @@ def ask(config_path, visitors, tmp_path):
     page.mkdir()
     (page / "index.html").write_text("the page", encoding="utf-8")
     listener = socket.create_server(("127.0.0.1", 0))
-    running = uvicorn.Server(uvicorn.Config(make_app(config_path, visitors, lambda: CLOSED, page), log_level="critical", timeout_graceful_shutdown=1))
+    runner = Runner(config_path)
+    running = uvicorn.Server(uvicorn.Config(make_app(config_path, visitors, runner, lambda: CLOSED, page), log_level="critical", timeout_graceful_shutdown=1))
     thread = threading.Thread(target=running.run, kwargs={"sockets": [listener]}, daemon=True)
     thread.start()
 
@@ -72,7 +74,9 @@ def ask(config_path, visitors, tmp_path):
         return answer.status, answer.headers, json.loads(content) if is_json else content
 
     run.port = listener.getsockname()[1]
+    run.runner = runner
     yield run
+    runner.stop()
     running.should_exit = True
     thread.join(10)
     assert not thread.is_alive()
@@ -117,7 +121,7 @@ def test_videos_over_the_page(ask, config_path, footage):
     assert ask("POST", "/api/videos", form)[::2] == (200, form["video_id"])
     address = "/api/videos/caf%C3%A9%20%232%20100%25"
     assert ask("GET", address)[2] == {
-        "form": form | {"raw_footage_dir": footage.as_posix(), "voiceover_dir": "", "final_video_dir": "", "recording_order": []}, "webcam": None,
+        "form": form | {"raw_footage_dir": footage.as_posix(), "video_dir": "", "voiceover_dir": "", "final_video_dir": "", "recording_order": []}, "webcam": None,
     }
     assert ask("PUT", f"{address}/webcam", {"box": [75, 75, 100, 100]})[0] == 200
     (config_path.parent / "projects" / "broken.yaml").write_text("video_id: [\n", encoding="utf-8")
@@ -326,13 +330,13 @@ def test_claude_desktop_from_the_store(claude, config_path):
 def test_checks_name_what_is_missing(claude, config_path, tmp_path, monkeypatch):
     first = run_checks(config_path, lambda: CLOSED)[0]
     assert (first.state, first.text) == ("error", "There is no config.yaml yet.")
-    library = {f"{name}_dir": (tmp_path / name).as_posix() for name in ("sfx", "music", "png", "green_screen")}
-    for name in ("sfx", "music", "png"):
+    library = {f"{name}_dir": (tmp_path / name).as_posix() for name in ("sfx", "music", "memes")}
+    for name in ("sfx", "music"):
         (tmp_path / name).mkdir()
     config_path.write_text(yaml.safe_dump({"library": library, "workspace_dir": "./workspace"}), encoding="utf-8")
     monkeypatch.setattr(checks.shutil, "which", lambda name: None if name == "ffprobe" else name)
     found = {check.name: (check.state, check.text) for check in run_checks(config_path, lambda: CLOSED)}
-    assert found["Library folders"] == ("error", f"Not found:\ngreen screen: {tmp_path / 'green_screen'}")
+    assert found["Library folders"] == ("error", f"Not found:\nmemes: {tmp_path / 'memes'}")
     assert found["ffmpeg"] == ("error", "ffprobe not found.")
     assert found["DaVinci Resolve"] == ("warning", "Resolve is closed")
     assert (found["Style guide"][0], found["Chapter summaries"][0]) == ("warning", "ok")

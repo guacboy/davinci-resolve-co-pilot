@@ -34,7 +34,41 @@ export function Action({ label, busy, run, primary, disabled }: { label: string;
   );
 }
 
-export function FolderField({ label, hint, value, onChange }: { label: string; hint?: string; value: string; onChange: (value: string) => void }) {
+/** A button that asks before it does something. The question can depend on what is true right now, or throw when it cannot be done. */
+export function Confirm({ label, yes, ask, run, primary, disabled }: { label: string; yes: string; ask: () => Promise<string>; run: () => Promise<void>; primary?: boolean; disabled?: boolean }) {
+  const [question, setQuestion] = useState("");
+  if (!question || disabled) return <Action primary={primary} label={label} busy="Checking..." disabled={disabled} run={async () => setQuestion(await ask())} />;
+  const agree = async () => {
+    await run();
+    setQuestion("");
+  };
+  return (
+    <div className="question" role="alertdialog" aria-label={label}>
+      <p>{question}</p>
+      <div className="row">
+        <Action primary label={yes} busy="Working..." run={agree} />
+        <button type="button" autoFocus onClick={() => setQuestion("")}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function Label({ id, text, isRequired }: { id: string; text: string; isRequired?: boolean }) {
+  return (
+    <label htmlFor={id}>
+      {text}
+      {isRequired && (
+        <span className="required" title="Required" aria-hidden>
+          {" "}*
+        </span>
+      )}
+    </label>
+  );
+}
+
+export function FolderField({ label, hint, value, isRequired, onChange }: { label: string; hint?: string; value: string; isRequired?: boolean; onChange: (value: string) => void }) {
   const id = useId();
   const choose = async () => {
     const folder = await api.pickFolder(label, value);
@@ -42,10 +76,10 @@ export function FolderField({ label, hint, value, onChange }: { label: string; h
   };
   return (
     <div className="field">
-      <label htmlFor={id}>{label}</label>
+      <Label id={id} text={label} isRequired={isRequired} />
       {hint && <span className="hint">{hint}</span>}
       <div className="row">
-        <input id={id} value={value} spellCheck={false} onChange={(event) => onChange(event.target.value)} />
+        <input id={id} aria-required={isRequired} value={value} spellCheck={false} onChange={(event) => onChange(event.target.value)} />
         <Action label="Choose..." busy="Choosing..." run={choose} />
       </div>
     </div>

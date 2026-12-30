@@ -108,7 +108,7 @@ class Director:
         index = video.load_index()
         if not index.chapters:
             raise PlanError("the index has no chapters, run the ingest command again")
-        version, plan, footage = _current_plan(video, index)
+        version, plan, footage = video.current_plan(index)
         kept = _kept_ranges(plan)
         rows = [(chapter.id, _chapter_row(chapter, index, footage, kept)) for chapter in index.chapters]
         lengths = ", ".join(f"{item.recording.id} {clock(item.recording.duration)}" for item in index.recordings)
@@ -131,7 +131,7 @@ class Director:
         chapter = next((chapter for chapter in index.chapters if chapter.id == chapter_id), None)
         if not chapter:
             raise PlanError(f"{chapter_id[:40]} does not exist, chapters go from {index.chapters[0].id} to {index.chapters[-1].id}" if index.chapters else "the index has no chapters, run the ingest command again")
-        version, plan, footage = _current_plan(video, index)
+        version, plan, footage = video.current_plan(index)
         kept = _kept_ranges(plan)[chapter.recording]
         item = next(item for item in index.recordings if item.recording.id == chapter.recording)
         edited = {edit.id for edit in plan.edits}
@@ -159,7 +159,7 @@ class Director:
 
     def _get_frames(self, video: Video, id: str, to: str | None = None) -> Sheet:
         index = video.load_index()
-        version, plan, footage = _current_plan(video, index)
+        version, plan, footage = video.current_plan(index)
         blocks, start, end = _range(id, to, footage)
         recording_id = blocks[0].recording
         kept = _inside(_kept_ranges(plan)[recording_id], start, end)
@@ -177,7 +177,7 @@ class Director:
 
     def _get_still(self, video: Video, id: str, seconds: float = 0.0, box: list[float] | None = None, highlight: bool = False) -> Sheet:
         index = video.load_index()
-        version, plan, footage = _current_plan(video, index)
+        version, plan, footage = video.current_plan(index)
         try:
             block = find_block(id, footage)
             box = TypeAdapter(Box).validate_python(box) if box is not None else None
@@ -201,7 +201,7 @@ class Director:
 
     def _read_cut(self, video: Video, start_at: str | None = None) -> str:
         index = video.load_index()
-        version, plan, footage = _current_plan(video, index)
+        version, plan, footage = video.current_plan(index)
         ranges, layout = _kept_ranges(plan), Layout(plan.keep)
         playing = plan.model_copy(update={"voiceovers": [item for item in plan.voiceovers if layout.position(item.recording, item.at) is not None]})
         voices = video.voices(index)
@@ -275,7 +275,7 @@ class Director:
         if not model.strip():
             raise PlanError("model is empty, give the name of the model you are running as")
         index = video.load_index()
-        current, plan, footage = _current_plan(video, index)
+        current, plan, footage = video.current_plan(index)
         if version != current:
             raise PlanError(f"version {version} is not the newest plan, that is version {current}. Look at what changed before you patch it")
         voices = video.voices(index)
@@ -348,7 +348,7 @@ class Director:
 
     def _validate_plan(self, video: Video) -> str:
         index = video.load_index()
-        version, plan, footage = _current_plan(video, index)
+        version, plan, footage = video.current_plan(index)
         video.load_plan(latest_version(video.plans), [item.recording for item in index.recordings])
         answer = f"version {version} is valid: {_result(plan, video)}, {len(plan.markers)} markers, {len(plan.sfx)} sound effects, {len(plan.zooms)} zooms, {len(plan.music)} pieces of music, {len(plan.subtitles)} subtitles"
         broken = broken_speech(plan.keep, footage.blocks, video.voices(index))
@@ -356,7 +356,7 @@ class Director:
         return "\n".join([answer, *doubtful[:MOST_PROBLEMS], *(["but the user will hear these cuts:"] if broken else []), *(item.problem for item in broken[:MOST_PROBLEMS])])
 
     def _build_timeline(self, video: Video) -> str:
-        _current_plan(video, video.load_index())
+        video.current_plan(video.load_index())
         return f"{build_rough_cut(video, None, self.connect)}\nexchanged for this video so far: about {_tokens_so_far(video)} tokens"
 
     def _get_style_policy(self, video: Video) -> str:
@@ -408,21 +408,6 @@ class Director:
 
     def _sync_style_guide(self, workspace: Path, text: str) -> str:
         return save_style_guide(workspace, text)
-
-
-def _current_plan(video: Video, index: ChunkIndex) -> tuple[int, EditPlan, Footage]:
-    """The newest plan, or a fresh draft of the silence baseline when there is none yet."""
-    try:
-        path = latest_version(video.plans)
-    except PlanError:
-        path = save_new_version(video.draft(index), video.plans)
-    plan = EditPlan.load(path)
-    if plan.video_id != index.video_id or plan.recordings != [item.recording for item in index.recordings]:
-        raise PlanError("the newest plan was made for other recordings, run the plan command for a new draft")
-    footage = video.footage(index, plan.padding)
-    if plan.segments_version and plan.segments_version != segments_version(footage.blocks.values()):
-        raise PlanError("the recordings were transcribed again since the newest plan, run the plan command for a new draft")
-    return int(path.stem.rpartition("_v")[2]), plan, footage
 
 
 def _kept_ranges(plan: EditPlan) -> dict[str, list[Interval]]:

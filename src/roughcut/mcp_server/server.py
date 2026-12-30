@@ -39,6 +39,8 @@ INSTRUCTIONS = """You direct the rough cut of one gaming video. A draft with the
    If a sound the user does not own would work better, add a marker of kind sfx that says what it sounds like and what to search for.
 7. Write an intro: a short hook in the user's voice. Add a voiceover only where it helps, such as one or two sentences
    about a boring part that was cut. It needs footage without speech to play over, so keep some of that part.
+   build_timeline saves the whole script as a Word file in the folder of the video, and red markers say where each part is said.
+   Tell the user where the file is. Never put the script into a marker yourself.
 8. Add music from get_music_library, chosen for the energy and pace of each part. You cannot hear it, so go by the name, the
    folder and the tag. Say from which block to which block it plays, and why it fits. A piece ends when the next one starts.
    Files are not repeated, so change to another piece before one is over. For an awkward silence or a reaction, end the

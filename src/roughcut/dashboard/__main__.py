@@ -20,6 +20,7 @@ from pathlib import Path
 import uvicorn
 
 from roughcut.dashboard.server import PAGE, Visitors, make_app
+from roughcut.dashboard.steps import Runner
 from roughcut.dashboard.window import NAME, open_window
 from roughcut.errors import RoughcutError
 
@@ -47,15 +48,17 @@ def run_dashboard(config_path: Path) -> None:
             return
     if not listener:
         raise RoughcutError(f"other programs use the ports {PORTS[0]} to {PORTS[-1]}")
-    visitors = Visitors()
-    server = uvicorn.Server(uvicorn.Config(make_app(config_path, visitors), log_level="warning", timeout_graceful_shutdown=2))
-    threading.Thread(target=_end_when_lonely, args=(server, visitors), daemon=True).start()
+    visitors, runner = Visitors(), Runner(config_path)
+    server = uvicorn.Server(uvicorn.Config(make_app(config_path, visitors, runner), log_level="warning", timeout_graceful_shutdown=2))
+    threading.Thread(target=_end_when_lonely, args=(server, visitors, runner), daemon=True).start()
     open_window(url)
     print(f"dashboard: {url}\nclose its window to end it, or press Ctrl+C", flush=True)
     try:
         server.run(sockets=[listener])
     except KeyboardInterrupt:
         pass  # Ctrl+C, after the server has ended
+    finally:
+        runner.stop()
 
 
 def _listen(port: int) -> socket.socket | None:
@@ -80,8 +83,9 @@ def _is_ours(url: str, config_path: Path) -> bool:
         return False
 
 
-def _end_when_lonely(server: uvicorn.Server, visitors: Visitors) -> None:
-    while visitors.gone_for() < LONELY_SECONDS:
+def _end_when_lonely(server: uvicorn.Server, visitors: Visitors, runner: Runner) -> None:
+    """A step goes on after the page is closed."""
+    while runner.is_busy or visitors.gone_for() < LONELY_SECONDS:
         time.sleep(1)
     server.should_exit = True
 

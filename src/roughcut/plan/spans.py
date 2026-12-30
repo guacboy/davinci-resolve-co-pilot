@@ -7,9 +7,11 @@ from itertools import accumulate, count
 from math import ceil
 from typing import Protocol
 
-from roughcut.schemas.edit_plan import EditPlan, Keep
+from roughcut.schemas.edit_plan import EditPlan, Keep, Voiceover
 from roughcut.schemas.recording import Recording
 from roughcut.timebase import seconds_to_frame
+
+FIRST_WORDS = 6  # of a script, to recognize it in a marker
 
 
 @dataclass(frozen=True)
@@ -44,7 +46,7 @@ def plan_pins(plan: EditPlan) -> list[Pin]:
     pins = []
     if plan.intro:
         teaser = f"\nCold open ideas: {', '.join(plan.intro.cold_open)}" if plan.intro.cold_open else ""
-        pins.append(Pin("intro", "intro", plan.intro.text + teaser, plan.keep[0].recording, plan.keep[0].start))
+        pins.append(Pin("intro", "intro", script_note(1, plan.intro.text, plan.intro.seconds) + teaser, plan.keep[0].recording, plan.keep[0].start))
     pins += [Pin(item.id, item.kind, f"{item.file}: {item.note}" if item.file else item.note, item.recording, item.at) for item in plan.markers]
     pins += [
         Pin(item.key, "zoom", f"{item.size} zoom, {item.end - item.start:.1f} s{f': {item.note}' if item.note else ''}", item.recording, item.at)
@@ -59,10 +61,22 @@ def plan_pins(plan: EditPlan) -> list[Pin]:
         for item in plan.subtitles
     ]
     pins += [
-        Pin(item.id, "voiceover", f"{item.purpose}, about {item.seconds:.0f} s: {item.text}", item.recording, item.at)
-        for item in plan.voiceovers
+        Pin(item.id, "voiceover", script_note(number, item.text, item.seconds), item.recording, item.at)
+        for number, item in numbered_voiceovers(plan)
     ]
     return pins
+
+
+def numbered_voiceovers(plan: EditPlan) -> list[tuple[int, Voiceover]]:
+    """The parts of the script are counted in timeline order. The intro is the first one."""
+    return list(enumerate(plan.voiceovers, start=2 if plan.intro else 1))
+
+
+def script_note(number: int, text: str, seconds: float) -> str:
+    """Only says which part of the script belongs here. The text itself is in the Word file."""
+    words = text.split()
+    start = " ".join(words[:FIRST_WORDS]) + ("..." if len(words) > FIRST_WORDS else "")
+    return f"Say part {number} of the script, about {seconds:.0f} s: {start}"
 
 
 def keep_span(keep: Keep, recording: Recording) -> Span:
