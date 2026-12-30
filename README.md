@@ -18,6 +18,7 @@ clipped, and the pauses were tightened after that. There are no results about ed
 - DaVinci Resolve Studio 21.2.2 with Preferences > System > General > External scripting set to Local
 - Python 3.12
 - ffmpeg and ffprobe on PATH
+- Node.js 22, only to build the dashboard page
 
 No Resolve environment variables are needed.
 
@@ -38,6 +39,26 @@ cp projects/example.yaml projects/my-video.yaml
 Speech recognition runs on an NVIDIA GPU, using a CUDA library that Resolve installs in its default
 folder. Without it, the processor is used and takes much longer. The first run downloads the speech
 model (about 1.6 GB). After that, everything works offline.
+
+## Dashboard
+
+A window that sets everything up, so you do not have to edit settings files. Build its page once, and again after an update:
+
+```bash
+cd dashboard
+npm install
+npm run build
+cd ..
+roughcut dashboard
+```
+
+- **Setup** checks what the program needs, such as Resolve, ffmpeg, your folders and the connection to Claude Desktop, and says how to
+  fix what is missing. Here you also choose the library folders and put a shortcut on your desktop.
+- **New video** creates the settings file of a video. It lists the recordings with their problems before you save.
+- **Webcam** finds your webcam in the recordings. Drag the box if it does not fit.
+
+It runs on this computer only and ends about two minutes after you close its window. Your own comments in the settings files stay.
+The commands below still have to be typed.
 
 ## Cut the dead air from a video
 

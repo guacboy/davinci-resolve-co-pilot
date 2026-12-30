@@ -31,7 +31,7 @@ class Transcriber:
 
     @cached_property
     def _model(self) -> WhisperModel:
-        device, compute_type = ("cuda", "float16") if _cuda_ready() else ("cpu", "int8")
+        device, compute_type = ("cuda", "float16") if cuda_ready() else ("cpu", "int8")
         print(f"  loading speech model {self.model_name} on {device}", flush=True)
         try:
             return WhisperModel(self.model_name, device=device, compute_type=compute_type, local_files_only=True)
@@ -77,7 +77,7 @@ def split_points(duration: float, silences: list[Interval]) -> list[Interval]:
     return pieces
 
 
-def _cuda_ready() -> bool:
+def cuda_ready() -> bool:
     if not ctranslate2.get_cuda_device_count():
         return False
     try:

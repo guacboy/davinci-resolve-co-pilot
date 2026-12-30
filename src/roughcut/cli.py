@@ -1,4 +1,4 @@
-"""Command line: roughcut <ingest|plan|build|cut|finish|diff|profile> projects/<video_id>.yaml, or roughcut <library|dataset|train|evaluate>"""
+"""Command line: roughcut <ingest|plan|build|cut|finish|diff|profile> projects/<video_id>.yaml, or roughcut <dashboard|library|dataset|train|evaluate>"""
 
 import argparse
 import sys
@@ -411,14 +411,14 @@ COMMANDS = {"ingest": ingest, "plan": plan, "build": build, "cut": cut, "finish"
 WITH_PLAN = ("build", "finish", "diff")
 FOR_ALL_VIDEOS = {"dataset": dataset, "train": train, "evaluate": evaluate}
 FEW_VIDEOS = 3
-PROFILE, LIBRARY = "profile", "library"
-WITHOUT_VIDEO = (PROFILE, LIBRARY, *FOR_ALL_VIDEOS)
+PROFILE, LIBRARY, DASHBOARD = "profile", "library", "dashboard"
+WITHOUT_VIDEO = (PROFILE, LIBRARY, DASHBOARD, *FOR_ALL_VIDEOS)
 
 
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="roughcut", description="Turn OBS recordings into a rough cut in Resolve.")
-    parser.add_argument("command", choices=[*COMMANDS, *WITHOUT_VIDEO], help="cut runs ingest, plan and build, finish adds the zooms, the music and the subtitles to a copy of your edited timeline, diff reads the finished edit, profile measures reference videos, library lists your sounds, dataset collects training examples, train teaches the local model, evaluate compares plans with finished edits")
-    parser.add_argument("project", type=Path, nargs="?", help="settings file of the video, projects/<video_id>.yaml (optional for profile, unused for library, dataset, train and evaluate)")
+    parser.add_argument("command", choices=[*COMMANDS, *WITHOUT_VIDEO], help="dashboard opens a window to set up your videos, cut runs ingest, plan and build, finish adds the zooms, the music and the subtitles to a copy of your edited timeline, diff reads the finished edit, profile measures reference videos, library lists your sounds, dataset collects training examples, train teaches the local model, evaluate compares plans with finished edits")
+    parser.add_argument("project", type=Path, nargs="?", help="settings file of the video, projects/<video_id>.yaml (optional for profile, unused for dashboard, library, dataset, train and evaluate)")
     parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="shared settings (default: config.yaml)")
     parser.add_argument("--plan", type=Path, help="build this plan, carry out its zooms, music and subtitles, or compare the edit with it")
     parser.add_argument("--planner", choices=[SILENCE, LOCAL], default=SILENCE, help="for plan: remove only silence, or let the local model decide")
@@ -432,6 +432,11 @@ def main(arguments: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(errors="replace")  # file names can hold characters the console cannot show
     try:
+        if options.command == DASHBOARD:  # also works before config.yaml exists
+            from roughcut.dashboard.__main__ import run_dashboard
+
+            run_dashboard(options.config)
+            return 0
         config = load_config(options.config)
         project = load_project(options.project) if options.project else None
         if project:

@@ -50,6 +50,20 @@ Both are ignored by git and have a committed example.
 - When `recording_order` is filled, recordings it leaves out are skipped.
 - `dead_air`, `transcription` and `summarizer` are optional. `voiceover_dir` and `final_video_dir` may be empty.
 
+## Dashboard
+
+`roughcut dashboard` serves a React page (`dashboard/`) with FastAPI (`src/roughcut/dashboard/`). It writes the same settings files a user
+would write and has no storage of its own.
+
+- It listens on 127.0.0.1 only. Requests need the right host, must come from the page itself, and changes need a header other websites
+  cannot send.
+- A changed settings file is checked by the normal loader before it replaces the old one. Only the changed values are rewritten.
+- The ID of a video cannot be changed, because it names the folder with its transcripts and plans.
+- Resolve is asked in a separate process with a time limit, because a dialog in Resolve can block a call forever.
+- Of the settings of Claude Desktop, only entries that start this program are looked at. The page shows the entry to add and never writes it.
+- The first port from 8765 to 8769 that is free is used. A second start opens the window of the first.
+- The server ends 2 minutes after the last page is closed.
+
 ## Dead air
 
 1. Quiet mic ranges are found by loudness. A recognized word inside one ends it, so quiet speech stays.
@@ -335,7 +349,7 @@ generated media. "Proven" needs real videos and stays open until then.
 | 4b | Director extras: sound effects, scripts, style guide sync | Placement and sync work on generated files | A published video used them |
 | 5a | Local planner without training, training examples and evaluation | Made-up edits come back from the labels, and the table is right for them | A finished video gives examples and a table |
 | 5b | Training (QLoRA) | Training, serving and evaluation run end to end on generated data | It beats the silence baseline on held-out real videos |
-| 6 | Optional retrieval and dashboard | Runs on generated data | Useful on real data |
+| 6 | Dashboard | Runs on generated data | Useful on real data |
 
 Results from generated data show that the code works. They are never reported as model quality.
 
