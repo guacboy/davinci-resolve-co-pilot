@@ -173,8 +173,8 @@ Claude Desktop starts `python -m roughcut.mcp_server`. The tools are `get_chunk_
   and the same file goes on where it stopped before. `patch_plan` warns when a file is shorter than the part it should play under.
   Like zooms, music is only a marker until `roughcut finish`.
 - **Subtitles** name a sentence, and optionally the words of it that are shown. `show` replaces words that were recognized wrong.
-  A line has at most 36 characters. A longer text is divided near its middle, at the end of a clause if there is one, and two lines are the limit.
-  The plan stores the time of every word. `patch_plan` warns when some of the words are cut or two subtitles overlap.
+  A line takes at most 94% of the width of the picture, about 32 characters, measured by the width of its letters. A longer text is divided near its middle, at the end of a clause if there is one, and two lines are the limit.
+  The plan stores the time of every word. A line of an older plan that is too wide gets smaller letters. `patch_plan` warns when some of the words are cut or two subtitles overlap.
 - **Scripts** are one intro and any number of voiceovers, at most one per block. Their length is estimated from how fast
   the user speaks in the transcripts. A voiceover has room until the next words that are not cut or the next
   voiceover, and a plan with one that is more than 0.5 s too long is invalid. The builder adds a marker for each script

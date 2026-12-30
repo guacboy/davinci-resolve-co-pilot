@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 
 from roughcut.errors import BuildError
-from roughcut.plan.subtitles import PlacedSubtitle
+from roughcut.plan.subtitles import WIDEST_LINE, PlacedSubtitle, line_width
 from roughcut.resolve.animate import pop_in
 from roughcut.resolve.tracks import SUBTITLE_TRACK
 
@@ -50,7 +50,9 @@ def add_subtitles(resolve, timeline, lines: Sequence[PlacedSubtitle]) -> None:
             raise BuildError(f"the subtitle {line.text!r} is not where it should be")
         composition = title.GetFusionCompByIndex(1)
         text = next(iter(composition.GetToolList(False, "TextPlus").values()))
-        for name, value in ({"StyledText": line.text} | LOOK).items():
+        # Lines of older plans can be too wide, and Resolve would cut them off at the edges.
+        size = LOOK["Size"] * WIDEST_LINE / max(WIDEST_LINE, line_width(line.text))
+        for name, value in (LOOK | {"StyledText": line.text, "Size": size}).items():
             text.SetInput(name, value)
         if (text.GetInput("StyledText"), text.GetInput("Style")) != (line.text, STYLE):
             raise BuildError(f"Resolve did not write the subtitle {line.text!r}")

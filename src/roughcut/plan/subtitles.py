@@ -1,5 +1,6 @@
 """Subtitles for single lines: what they say, how they are divided, and where they are on the timeline."""
 
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
@@ -12,7 +13,16 @@ from roughcut.plan.zooms import Shown
 from roughcut.schemas.base import Record
 from roughcut.schemas.edit_plan import Keep, Subtitle, SubtitleLine
 
-LONGEST_LINE = 36  # characters, about 90% of the width of the picture
+WIDEST_LINE = 94  # percent of the width of the picture. The outline and the pop-in need the rest
+# Percent of the width that a character of Open Sans Extrabold takes at size 0.08, measured in Resolve
+WIDTHS = {
+    character: width for characters, width in {
+        "a": 2.93, "bdpq": 3.02, "c": 2.53, "e": 2.90, "f": 1.94, "g": 2.85, "hnu": 3.15, "ijl": 1.53, "k": 3.10, "m": 4.70,
+        "o": 3.00, "r": 2.21, "s": 2.51, "t": 2.16, "v": 2.88, "w": 4.27, "x": 2.96, "y": 2.87, "z": 2.38, "0123456789$": 2.76,
+        " ": 1.22, ".!:;'\u2019": 1.39, ",-": 1.50, "?": 2.38, '"': 2.46, "()": 1.69, "/": 2.08, "&": 3.75, "%": 4.45, "\u2026": 4.08,
+    }.items() for character in characters
+}
+OTHER_WIDTH = 5.0  # emoji and other alphabets
 SHORTEST_SECONDS = 0.7  # a quick word stays this long, so it can be read
 FLASH_SECONDS = 0.3  # less than this cannot be read at all
 NEAR_SECONDS = 0.3  # one that ends this close to the next one stays until it starts
@@ -25,7 +35,7 @@ SAME_MOMENT = 2  # frames that two tracks can differ because of rounding
 class SubtitleRequest(Record):
     id: str = Field(description="block ID of a sentence, like rec01_seg_0012")
     text: str | None = Field(None, description="the words that get the subtitle, copied exactly. Without it, the whole sentence")
-    show: str | None = Field(None, description="what is written instead, only when the transcript has a word wrong", min_length=1, max_length=2 * LONGEST_LINE + 1)
+    show: str | None = Field(None, description="what is written instead, only when the transcript has a word wrong", min_length=1, max_length=80)
     note: str = Field("", max_length=200, description="why it is there, one line")
 
 
@@ -41,6 +51,12 @@ class PlacedSubtitle:
 
 Reasons = list[tuple[Subtitle, str]]
 Part = tuple[Fraction, Fraction, Shown]  # timeline frames of a piece of footage
+
+
+def line_width(text: str) -> float:
+    """In percent of the width of the picture. An accent takes no width of its own."""
+    letters = (character for character in unicodedata.normalize("NFD", text) if not unicodedata.combining(character))
+    return sum(WIDTHS.get(letter, OTHER_WIDTH) for letter in letters)
 
 
 def read_subtitles(entries: list, footage: Footage) -> tuple[list[Subtitle], list[str]]:
@@ -60,7 +76,7 @@ def _subtitle(request: SubtitleRequest, footage: Footage) -> Subtitle:
         raise ValueError("show is empty")
     said = [(word.start, word.end) for word in words]
     lines = [SubtitleLine(text=_tidy(shown), words=said)]
-    if len(lines[0].text) > LONGEST_LINE:
+    if line_width(lines[0].text) > WIDEST_LINE:
         half = _best_half(shown)
         # The words of show can differ from what was recognized, so the time is divided in proportion.
         spoken = round(half / len(shown) * len(said))
@@ -97,9 +113,9 @@ def _best_half(words: list[str]) -> int:
         bonus = 10 if words[number - 1][-1] in ",.;:?!" else 0
         return abs(len(" ".join(words[:number])) - len(" ".join(words[number:]))) - bonus
 
-    fitting = [number for number in range(1, len(words)) if max(len(_tidy(words[:number])), len(_tidy(words[number:]))) <= LONGEST_LINE]
+    fitting = [number for number in range(1, len(words)) if max(line_width(_tidy(words[:number])), line_width(_tidy(words[number:]))) <= WIDEST_LINE]
     if not fitting:
-        raise ValueError(f"{len(' '.join(words))} characters do not fit on two lines of {LONGEST_LINE}. Choose the words that matter with text")
+        raise ValueError(f"{len(' '.join(words))} characters do not fit on two lines of about 32. Choose the words that matter with text")
     return min(fitting, key=difference)
 
 

@@ -184,3 +184,15 @@ The other cases are covered by `test_zooms.py`, `test_finish_timeline.py` and `t
 | Webcam search in your own recordings | The yellow box in `webcam.jpg` fits the webcam | Manual |
 | Clip with zoom keyframes from the Edit page | The zoom covers them, because they cannot be read | Manual |
 | Compound clip that is zoomed or cropped as a whole | The zoom ignores that, because it is not noticed | Manual |
+
+## Highlights, music and subtitles after the edit: checks that need a person
+
+The other cases are covered by `test_animate.py`, `test_music.py` and `test_subtitles.py` in `tests/unit/`, and by
+`test_live_look.py` and `test_live_ntsc.py` in `tests/resolve/`, which measure the pictures that Resolve renders.
+
+| Case | Expected | Type |
+|---|---|---|
+| Playback of an edit with many zooms and subtitles | Runs smoothly, or does after Playback > Render Cache is on | Manual |
+| Subtitles while you listen | Every line starts with the voice, and is easy to read | Manual |
+| Music under speech | You understand every word, and the fades sound natural | Manual |
+| Highlight on text in a real game | The box fits the text on every frame | Manual |

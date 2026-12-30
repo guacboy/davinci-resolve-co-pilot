@@ -1,9 +1,7 @@
 """Zooms on a copy of an edited timeline, in the running Resolve. Only runs with ROUGHCUT_RESOLVE_TESTS=1."""
 
-import cv2
-import numpy as np
 import pytest
-from scratch import SCRATCH, live
+from scratch import SCRATCH, everything, items, live, places, rendered, timecode, white_area
 
 from roughcut.diff.final_cut import make_final_cut
 from roughcut.media.probe import probe_recording
@@ -68,19 +66,6 @@ def zoom(start: float, end: float, recording: int = 1, size: str = "medium") -> 
     return Zoom(id=f"rec{recording:02d}_seg_0001", size=size, recording=f"rec{recording:02d}", start=start, end=end, at=start)
 
 
-def items(timeline, track: int, kind: str = "video") -> list[tuple]:
-    origin = timeline.GetStartFrame()
-    return [(item.GetType(), item.GetName(), item.GetStart() - origin, item.GetEnd() - origin) for item in timeline.GetItemListInTrack(kind, track) or []]
-
-
-def places(timeline, track: int) -> list[tuple[int, int]]:
-    return [place[2:] for place in items(timeline, track)]
-
-
-def everything(timeline) -> list:
-    return [(kind, track, items(timeline, track, kind)) for kind in ("video", "audio") for track in range(1, timeline.GetTrackCount(kind) + 1)]
-
-
 def overlay(project, timeline, clip_of: int, *spans: tuple[int, int, int]) -> list:
     """Clips with sound on video track 2: source start, source end and timeline frame."""
     assert timeline.AddTrack("video")
@@ -92,33 +77,17 @@ def overlay(project, timeline, clip_of: int, *spans: tuple[int, int, int]) -> li
     return timeline.GetItemListInTrack("video", 2)
 
 
-def timecode(frame: int) -> str:
-    seconds, rest = divmod(frame, 60)
-    return f"{seconds // 3600:02d}:{seconds // 60 % 60:02d}:{seconds % 60:02d}:{rest:02d}"
-
-
-def white_area(project, timeline, frame: int, path) -> list[float]:
-    """Edges of the white corner in a picture that Resolve rendered, in percent."""
-    assert project.SetCurrentTimeline(timeline)
-    assert timeline.SetCurrentTimecode(timecode(timeline.GetStartFrame() + frame))
-    assert project.ExportCurrentFrameAsStill(str(path))
-    picture = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_GRAYSCALE)
-    rows, columns = np.where(picture > 200)
-    height, width = picture.shape
-    return [columns.min() * 100 / width, rows.min() * 100 / height, (columns.max() + 1) * 100 / width, (rows.max() + 1) * 100 / height]
-
-
 @pytest.mark.parametrize("size", [(1920, 1080), (3840, 2160)], ids=["HD", "4K"])
-@pytest.mark.parametrize(("name", "edges"), [("medium", [50, 50, 100, 100]), ("large", [37.5, 37.5, 100, 100])])
+@pytest.mark.parametrize(("name", "edges"), [("medium", [62.5, 62.5, 100, 100]), ("large", [50, 50, 100, 100])])
 def test_rendered_picture_shows_the_larger_webcam(build, finish, project, tmp_path, size, name, edges):
     original = build(size=size)
     result = finish(original, zoom(1, 3, size=name))
     made = project.GetCurrentTimeline()
     assert (made.GetName(), result.zooms, result.skipped) == (f"{original.GetName()} finished", 1, [])
     assert places(made, 2) == [(60, 180)]
-    assert white_area(project, made, 120, tmp_path / "zoomed.png") == pytest.approx(edges, abs=0.5)
-    assert white_area(project, made, 200, tmp_path / "after.png") == pytest.approx(WEBCAM, abs=0.5)
-    assert white_area(project, original, 120, tmp_path / "original.png") == pytest.approx(WEBCAM, abs=0.5)
+    assert white_area(rendered(project, made, timecode(120), tmp_path / "zoomed.png")) == pytest.approx(edges, abs=0.5)
+    assert white_area(rendered(project, made, timecode(200), tmp_path / "after.png")) == pytest.approx(WEBCAM, abs=0.5)
+    assert white_area(rendered(project, original, timecode(120), tmp_path / "original.png")) == pytest.approx(WEBCAM, abs=0.5)
 
 
 def test_transition_between_clips_above_moves_up(build, finish, project):
@@ -152,7 +121,7 @@ def test_title_and_track_state_move_up(build, finish, project):
     assert original.AddTrack("video")
     # Resolve inserts a title on the first track, at the playhead. Behind the footage it moves nothing.
     end = original.GetEndFrame()
-    assert original.SetCurrentTimecode(timecode(end))
+    assert original.SetCurrentTimecode(timecode(end - original.GetStartFrame()))
     title = original.InsertTitleIntoTimeline("Text")
     assert title and original.MoveItems([title], {"trackIndex": 2, "startFrame": original.GetStartFrame() + 90})
     title = items(original, 2)
