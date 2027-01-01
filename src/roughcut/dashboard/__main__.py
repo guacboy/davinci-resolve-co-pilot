@@ -49,7 +49,7 @@ def run_dashboard(config_path: Path) -> None:
     if not listener:
         raise RoughcutError(f"other programs use the ports {PORTS[0]} to {PORTS[-1]}")
     visitors, runner = Visitors(), Runner(config_path)
-    server = uvicorn.Server(uvicorn.Config(make_app(config_path, visitors, runner), log_level="warning", timeout_graceful_shutdown=2))
+    server = uvicorn.Server(uvicorn.Config(make_app(config_path, visitors, runner, page=PAGE), log_level="warning", timeout_graceful_shutdown=2))
     threading.Thread(target=_end_when_lonely, args=(server, visitors, runner), daemon=True).start()
     open_window(url)
     print(f"dashboard: {url}\nclose its window to end it, or press Ctrl+C", flush=True)

@@ -27,7 +27,15 @@ jobs:
           python -m venv .venv
           .venv/Scripts/python.exe -m pip install -e ".[dev]"
       - name: Run the tests
-        run: bash scripts/run_tests.sh
+        run: bash scripts/run_tests.sh | tee tests.log
+      - name: Name the failed tests
+        # The log needs a GitHub account. This message is on the page of the run for everyone.
+        if: failure() && hashFiles('tests.log') != ''
+        run: |
+          found=$(grep -aE '^(FAILED|ERROR|E  )' tests.log | cut -c1-300 | head -n 80 || true)
+          found=${found//'%'/'%25'}
+          found=${found//$'\r'/}
+          echo "::error title=Failed tests::${found//$'\n'/'%0A'}"
 
   dashboard:
     runs-on: ubuntu-latest

@@ -163,6 +163,15 @@ def test_file_that_another_program_has_open(videos, write):
     assert [file.name for file in videos.folder.iterdir()] == ["one.yaml"]
 
 
+@pytest.mark.parametrize("is_new", [True, False])
+@pytest.mark.parametrize("name", ['a"b', "a<b", "a|b", "a?b", "a*b", "x" * 300])
+def test_file_name_that_windows_does_not_allow_is_explained(tmp_path, name, is_new):
+    """The cleanup fails on such a name too, and must not hide the message."""
+    with pytest.raises(ConfigError, match="cannot be saved"):
+        save_settings(tmp_path / f"{name}.yaml", VIDEO, lambda path: None, is_new)
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_file_named_differently_than_its_id(videos, write):
     path = write(VIDEO, "renamed")
     videos.change("renamed", form(video_id="renamed", resolve_project_name="New"))

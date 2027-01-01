@@ -1,16 +1,131 @@
-# davinci-resolve-co-pilot
+# Rough-cut co-pilot for DaVinci Resolve
 
-A local-first tool that turns raw OBS recordings into a rough cut in DaVinci Resolve Studio.
+[![Tests](https://github.com/guacboy/davinci-resolve-co-pilot/actions/workflows/tests.yml/badge.svg)](https://github.com/guacboy/davinci-resolve-co-pilot/actions/workflows/tests.yml)
 
-**Status:** Milestones 1 to 5 are built and checked on generated clips: the dead air cutter, the
-reader for finished edits, the reference profiler, the Claude Desktop connection, and the local planner with its training.
-The dead air cutter has also run on 6.6 hours of real recordings. Reading them took 11 minutes and building the timeline
-with 3,969 cuts another 11, with every cut on the planned frame. In a spot check of about 1.5 minutes no words were
-clipped, and the pauses were tightened after that. There are no results about edit quality, because no finished edit was available.
+Turns hours of raw OBS gameplay recordings into an edited rough cut in DaVinci Resolve Studio, for long YouTube videos. It cuts the dead air, lets a
+language model direct the edit, builds the timeline in Resolve, and saves the finished edit as training data for a local model.
 
-- [Design](docs/design.md)
-- [Resolve API findings](docs/m0_findings.md)
-- [Test plan for later milestones](docs/test_plan.md)
+Media processing, speech recognition and model training run on one Windows PC with a 16 GB graphics card. The program makes no paid API
+calls. Claude takes part through the desktop app and a local MCP server.
+
+**Contents:** [What it does](#what-it-does) | [Architecture](#architecture) | [Machine learning](#machine-learning) | [Engineering](#engineering) |
+[Results](#results) | [Limits](#limits) | [Setup](#setup) | [Dashboard](#dashboard) | [Commands](#cut-the-dead-air-from-a-video) | [Tests](#run-the-tests)
+
+More detail: [Design](docs/design.md), [Resolve API findings](docs/m0_findings.md), [Test plan](docs/test_plan.md)
+
+## What it does
+
+| Step | What happens |
+|---|---|
+| 1. Read | Probes multi-track OBS recordings, transcribes the mic with word times, measures loudness, finds loud game moments and scene changes |
+| 2. Draft | Cuts the pauses with 40 ms of padding and protects every recognized word |
+| 3. Direct | Claude reads transcripts and still frames through 15 MCP tools, then cuts for story and plans sound effects, zooms, music, subtitles and a script |
+| 4. Build | Validates the plan, backs up the Resolve project and creates a new timeline with frame-accurate cuts |
+| 5. Edit | The user adjusts the timeline in Resolve |
+| 6. Finish | Copies the edited timeline and adds animated zooms, music and subtitles that follow the footage to wherever it was moved |
+| 7. Learn | Reads the final timeline back, compares it with the plan and stores labels for training |
+
+A local web dashboard runs these steps with buttons and shows a live log. Every step also has a command.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    OBS[OBS recordings<br/>mix, mic and game tracks] --> Ingest
+    Ingest[Ingest<br/>faster-whisper, ffmpeg, PySceneDetect] --> Index[(chunk_index.json)]
+    Index --> Silence[Silence baseline]
+    Index --> Claude[Claude Desktop<br/>through the MCP server]
+    Index --> Local[Local model<br/>Gemma 4 12B with a QLoRA adapter]
+    Silence --> Plan[(edit_plan.json<br/>one schema, versioned)]
+    Claude --> Plan
+    Local --> Plan
+    Plan --> Builder[Builder<br/>validates, backs up, builds]
+    Builder --> Resolve[Timeline in Resolve]
+    Resolve --> User[User edits]
+    User --> Finish[Finish<br/>zooms, music, subtitles]
+    Finish --> Review[User reviews]
+    Review --> Diff[Diff]
+    Plan --> Diff
+    Diff --> Labels[(final_cut.json<br/>training labels)]
+    Labels --> Train[QLoRA training]
+    Train --> Local
+    Labels --> Evaluate[Evaluation]
+    Plan --> Evaluate
+    Videos[Finished videos of creators] --> Profiler[Reference profiler<br/>OpenCV, Demucs] --> Policy[(style_policy.json)] --> Claude
+```
+
+The main decision is to separate judgment from execution. A planner, whether it is a rule or a language model, only writes `edit_plan.json`. Deterministic
+code checks that file and is the only part that touches Resolve, so a wrong answer from a model is rejected before it reaches a timeline.
+All planners share one schema, which makes them replaceable and comparable.
+
+## Machine learning
+
+- **Data from normal work.** Labels come from the finished timeline compared with the raw recordings, so editing a video creates the training data. There is
+  no separate labeling step. The reader opens compound clips and handles changed speed, repeated footage and mixed frame rates.
+- **Training.** `roughcut train` fine-tunes Gemma 4 12B with 4-bit QLoRA (transformers, PEFT, bitsandbytes) on a 16 GB card. The adapter is
+  converted for llama.cpp and served locally. Examples of up to 6,144 tokens fit, which was measured at 14.5 GB.
+- **Constrained output.** A JSON schema made for each prompt only allows rows and sound files that exist, so every answer of the local model is usable.
+- **Evaluation without leaks.** Whole videos are held out, always the newest ones. Videos that share recordings are left out. Each run records what it
+  learned from, and a video that a model has seen is not counted for it.
+- **Metrics.** Precision, recall and F1 of kept footage in seconds, matched sound effects, number of manual edits, and a style distance to measured
+  reference videos. The silence baseline is always in the table. MLflow keeps the history.
+- **Measured style.** The profiler reads finished videos and tells cuts, zooms and scene changes inside a game apart. Demucs separates voices from the
+  other sound to measure pauses and speaking speed. The result becomes numeric aims for the next video.
+- **Other local models.** faster-whisper transcribes on the GPU, Gemma 4 E4B writes chapter summaries, and CLAP suggests tags for sound effects.
+
+## Engineering
+
+- **MCP server for a small token budget.** The director gets chapters, short block IDs and contact sheets of frames, and no word-level data. It sends patches
+  and never rewrites a plan. Answers are capped at about 14,000 characters, and each call is logged with its estimated tokens. Entries with a mistake
+  are returned alone while the correct ones are saved.
+- **Safe with user data.** Every build starts with a project backup and makes a new timeline. The finish step works on a copy and removes it when
+  something fails. Media is read in place and never changed.
+- **Working around the Resolve API.** It cannot set Edit page keyframes, so zooms and subtitles are animated with generated Fusion compositions.
+  A spike with measured findings came before the first feature.
+- **Exact timing.** Times are fractions of frames, checked against 23.976, 59.94 and 60 fps sources.
+- **Dashboard.** FastAPI and React with TypeScript. It listens on the local computer only and refuses requests from other websites. Steps run
+  as separate processes that can be stopped.
+- **Schemas everywhere.** Stages exchange files checked by strict Pydantic models. Plans are immutable versions that record the model and the style
+  guide they were made with.
+- **Tests.** More than 1,800 unit tests run on generated media without Resolve, a GPU or a network. Another 173 build and edit timelines in a running
+  Resolve. GitHub Actions runs the unit tests on every push, and a pre-push hook also blocks media files.
+
+| Area | Used |
+|---|---|
+| Languages | Python 3.12, TypeScript |
+| Models | Gemma 4 (12B and E4B), faster-whisper large-v3-turbo, Demucs, CLAP |
+| Training and serving | PyTorch, transformers, PEFT, bitsandbytes, accelerate, MLflow, llama.cpp |
+| Video and audio | DaVinci Resolve Studio scripting, Fusion, ffmpeg, OpenCV, PySceneDetect, NumPy |
+| Application | MCP, FastAPI, React, Vite, Pydantic |
+| Quality | pytest, GitHub Actions |
+
+## Results
+
+Measured on real recordings:
+
+| What | Result |
+|---|---|
+| Reading 6.6 hours of recordings, with transcription | 11 minutes |
+| Building the timeline for them | 3,969 cuts in 11 minutes, every cut on the planned frame |
+| Clipped words in a spot check of about 1.5 minutes | None |
+
+The first directed edit was made from one 30 minute recording. Claude planned a cut of 3:53, and the user's final edit was 3:08 long:
+
+| Compared by seconds of footage | Share |
+|---|---|
+| Of Claude's plan, kept by the user | 79% |
+| Of the user's final edit, already in Claude's plan | 97% |
+
+This is a single video, and the user edited Claude's own timeline, which favors the second number. It says nothing about the local model. Training,
+serving and evaluation have run end to end on generated data only, and those numbers are not reported as model quality. A table that compares
+all planners will follow once there are enough finished videos.
+
+## Limits
+
+- Windows only, and made for recordings with separate mic and game tracks.
+- The local model is not useful yet. Training needs at least two finished videos, and more before its results mean anything.
+- Claude cannot hear sound. It chooses music and effects by file name, folder and tag.
+- Memes, replays and speed changes stay notes on the timeline for the user.
 
 ## Requirements
 
